@@ -116,6 +116,8 @@ static COLORREF health_text_color(Health h)
 
 static HINSTANCE g_inst;
 static HWND g_hwnd, g_list, g_summary, g_tab, g_lv[4], g_raw;
+static HWND g_tip;                 // tooltip of the drive list
+static int  g_tip_item = -1;       // list item the tooltip belongs to
 const int NUM_BTN = 4;
 static HWND g_btn[NUM_BTN];
 static HWND g_st_btn[3], g_st_progress, g_st_label;
@@ -302,6 +304,17 @@ static void ring(HDC hdc, int x, int y, int d, int width, COLORREF bg, COLORREF 
 
 // Filled width of a rounded bar: below 100 % a gap of at least the bar height
 // stays visible, so that e.g. 98 % does not look like 100 %
+// Colour of the life bar: wear (below 30 % orange, below 10 % red), but never
+// better than the overall rating, so that a drive rated "Caution" or "Bad"
+// does not show a green bar
+static COLORREF life_bar_color(const Drive & d, int life)
+{
+  Health h = life < 10 ? Health::Bad : life < 30 ? Health::Caution : Health::Good;
+  if (d.health == Health::Bad || (d.health == Health::Caution && h == Health::Good))
+    h = d.health;
+  return health_color(h);
+}
+
 static int bar_fill(int w, int h, int percent)
 {
   if (percent >= 100)
@@ -1345,12 +1358,42 @@ static void draw_list_item(const DRAWITEMSTRUCT * di)
       RECT f = bar;
       f.right = bar.left + bar_fill(bar.right - bar.left, bar.bottom - bar.top, life);
       if (f.right > f.left + S(4))
-        fill_round(hdc, f, S(3), life < 10 ? health_color(Health::Bad) : life < 30 ? health_color(Health::Caution) : health_color(Health::Good));
+        fill_round(hdc, f, S(3), life_bar_color(d, life));
     }
   }
   else {
     draw_text(hdc, utf8_to_w(d.dev_name), r3, g_font_small, C_TEXT2, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
   }
+}
+
+// Tooltip of the drive list: full model name (may be cut off in the list),
+// type, capacity, device and rating of the item under the mouse
+static std::wstring list_tooltip(int item)
+{
+  if (item < 0 || item >= (int)g_drives.size())
+    return L"";
+  const Drive & d = *g_drives[item];
+  std::wstring t = d.model.empty() ? utf8_to_w(d.dev_name) : d.model;
+  t += L"\n" + d.type_label() + L" · " + fmt_capacity(d.capacity_bytes) + L" · " + utf8_to_w(d.dev_name);
+  t += L"\n" + std::wstring(tr(S_FINDINGS)) + L": " + health_label(d.health);
+  return t;
+}
+
+static LRESULT CALLBACK list_subclass(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR)
+{
+  if (msg == WM_MOUSEMOVE && g_tip) {
+    LRESULT r = SendMessageW(h, LB_ITEMFROMPOINT, 0, lp);
+    int item = HIWORD(r) ? -1 : (int)LOWORD(r);
+    if (item != g_tip_item) {
+      // Another item: hide the old text, the tooltip asks for the new one
+      g_tip_item = item;
+      SendMessageW(g_tip, TTM_POP, 0, 0);
+      SendMessageW(g_tip, TTM_ACTIVATE, item >= 0, 0);
+    }
+  }
+  else if (msg == WM_MOUSELEAVE)
+    g_tip_item = -1;
+  return DefSubclassProc(h, msg, wp, lp);
 }
 
 // ---------------------------------------------------------------------------
@@ -1449,7 +1492,7 @@ static void paint_summary(HWND hwnd, HDC hdc)
       RECT f = b;
       f.right = b.left + bar_fill(b.right - b.left, b.bottom - b.top, tiles[i].bar);
       if (f.right > f.left + S(3))
-        fill_round(hdc, f, S(2), tiles[i].bar < 10 ? health_color(Health::Bad) : tiles[i].bar < 30 ? health_color(Health::Caution) : health_color(Health::Good));
+        fill_round(hdc, f, S(2), life_bar_color(*d, tiles[i].bar));
     }
   }
 
@@ -1705,6 +1748,20 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
       }
       g_list = CreateWindowExW(0, L"LISTBOX", L"", WS_CHILD | WS_VISIBLE | WS_VSCROLL | LBS_OWNERDRAWFIXED | LBS_NOTIFY |
                                LBS_NOINTEGRALHEIGHT, 0, 0, 10, 10, hwnd, (HMENU)IDC_LIST, g_inst, nullptr);
+      SetWindowSubclass(g_list, list_subclass, 0, 0);
+      g_tip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP,
+                              CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, hwnd, nullptr, g_inst, nullptr);
+      {
+        TTTOOLINFOW ti = {};
+        ti.cbSize = sizeof(ti);
+        ti.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+        ti.hwnd = hwnd;
+        ti.uId = (UINT_PTR)g_list;
+        ti.lpszText = LPSTR_TEXTCALLBACKW;
+        SendMessageW(g_tip, TTM_ADDTOOLW, 0, (LPARAM)&ti);
+        SendMessageW(g_tip, TTM_SETMAXTIPWIDTH, 0, 600);   // allows line breaks
+        SendMessageW(g_tip, TTM_SETDELAYTIME, TTDT_AUTOPOP, 15000);
+      }
       g_summary = CreateWindowExW(0, L"DTBSummary", L"", WS_CHILD | WS_VISIBLE, 0, 0, 10, 10, hwnd, (HMENU)IDC_SUMMARY, g_inst, nullptr);
       g_tab = CreateWindowExW(0, WC_TABCONTROLW, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, 0, 10, 10, hwnd, (HMENU)IDC_TAB, g_inst, nullptr);
       for (int i = 0; i < 5; i++) {
@@ -1793,6 +1850,18 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
       return TRUE;
     }
     case WM_NOTIFY: {
+      if (((NMHDR *)lp)->hwndFrom == g_tip && ((NMHDR *)lp)->code == TTN_GETDISPINFOW) {
+        static std::wstring tip_text;
+        NMTTDISPINFOW * di = (NMTTDISPINFOW *)lp;
+        POINT pt;
+        GetCursorPos(&pt);
+        ScreenToClient(g_list, &pt);
+        LRESULT r = SendMessageW(g_list, LB_ITEMFROMPOINT, 0, MAKELPARAM(pt.x, pt.y));
+        g_tip_item = HIWORD(r) ? -1 : (int)LOWORD(r);
+        tip_text = list_tooltip(g_tip_item);
+        di->lpszText = (LPWSTR)tip_text.c_str();
+        return 0;
+      }
       NMHDR * n = (NMHDR *)lp;
       if (n->idFrom == IDC_TAB && n->code == TCN_SELCHANGE) {
         show_tab(TabCtrl_GetCurSel(g_tab));
