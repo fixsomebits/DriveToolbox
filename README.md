@@ -99,7 +99,11 @@ purpose to show the ratings *Caution* (`05`) and *Bad* (`06`).
    - 1.4 Tray program without administrator rights: status icon, tooltip,
      menu (open, check now, settings, exit), started at logon
    - 1.5 Settings and credentials stored encrypted in `ProgramData`
-2. Secure erase of SSDs (Format NVM / Sanitize)
+2. Secure erase of drives with
+   [NoBitsLeft](https://github.com/fixsomebits/NoBitsLeft)
+3. Create a bootable Windows PE USB stick that starts DriveToolbox (and
+   NoBitsLeft) directly, e.g. for the system drive or for erase commands
+   that Windows only allows in WinPE
 
 ## License
 
