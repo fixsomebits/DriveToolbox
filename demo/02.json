@@ -1,0 +1,409 @@
+{
+ "json_format_version": [
+  1,
+  0
+ ],
+ "smartctl": {
+  "version": [
+   8,
+   0
+  ],
+  "version_info": "pre-8.0",
+  "pre_release": true,
+  "git_revision": {
+   "commit": "a702b46d0a02",
+   "date": "2026-12-24",
+   "time": "06:08:40"
+  },
+  "platform_info": "x86_64-w64-mingw32-w11-26H2",
+  "build_info": "(local build)",
+  "argv": [
+   "smartctl",
+   "-x",
+   "-j",
+   "/dev/pd1"
+  ],
+  "exit_status": 0
+ },
+ "local_time": {
+  "time_t": 1798097624,
+  "asctime": "Thu Dec 24 08:33:44 2026 MZ"
+ },
+ "device": {
+  "name": "/dev/pd1",
+  "info_name": "/dev/pd1",
+  "type": "nvme",
+  "protocol": "NVMe"
+ },
+ "model_name": "KXG5AZNV256G TOSHIBA",
+ "serial_number": "Y8NS10ABCDEF",
+ "firmware_version": "5111AALA",
+ "nvme_pci_vendor": {
+  "id": 4473,
+  "subsystem_id": 4473
+ },
+ "nvme_ieee_oui_identifier": 2061,
+ "nvme_total_capacity": 256060514304,
+ "nvme_unallocated_capacity": 0,
+ "nvme_controller_id": 0,
+ "nvme_version": {
+  "string": "1.2.1",
+  "value": 66049
+ },
+ "nvme_number_of_namespaces": 1,
+ "nvme_namespaces": [
+  {
+   "id": 1,
+   "size": {
+    "blocks": 500118192,
+    "bytes": 256060514304
+   },
+   "capacity": {
+    "blocks": 500118192,
+    "bytes": 256060514304
+   },
+   "utilization": {
+    "blocks": 500118192,
+    "bytes": 256060514304
+   },
+   "formatted_lba_size": 512,
+   "features": {
+    "value": 2,
+    "thin_provisioning": false,
+    "na_fields": true,
+    "dealloc_or_unwritten_block_error": false,
+    "uid_reuse": false,
+    "np_fields": false,
+    "other": 0
+   },
+   "lba_formats": [
+    {
+     "formatted": true,
+     "data_bytes": 512,
+     "metadata_bytes": 0,
+     "relative_performance": 2
+    },
+    {
+     "formatted": false,
+     "data_bytes": 4096,
+     "metadata_bytes": 0,
+     "relative_performance": 1
+    }
+   ]
+  }
+ ],
+ "user_capacity": {
+  "blocks": 500118192,
+  "bytes": 256060514304
+ },
+ "logical_block_size": 512,
+ "smart_support": {
+  "available": true,
+  "enabled": true
+ },
+ "nvme_firmware_update_capabilities": {
+  "value": 20,
+  "slots": 2,
+  "first_slot_is_read_only": false,
+  "activiation_without_reset": true,
+  "multiple_update_detection": false,
+  "other": 0
+ },
+ "nvme_optional_admin_commands": {
+  "value": 23,
+  "security_send_receive": true,
+  "format_nvm": true,
+  "firmware_download": true,
+  "namespace_management": false,
+  "self_test": true,
+  "directives": false,
+  "mi_send_receive": false,
+  "virtualization_management": false,
+  "doorbell_buffer_config": false,
+  "get_lba_status": false,
+  "command_and_feature_lockdown": false,
+  "other": 0
+ },
+ "nvme_optional_nvm_commands": {
+  "value": 95,
+  "compare": true,
+  "write_uncorrectable": true,
+  "dataset_management": true,
+  "write_zeroes": true,
+  "save_select_feature_nonzero": true,
+  "reservations": false,
+  "timestamp": true,
+  "verify": false,
+  "copy": false,
+  "other": 0
+ },
+ "nvme_log_page_attributes": {
+  "value": 2,
+  "smart_health_per_namespace": false,
+  "commands_effects_log": true,
+  "extended_get_log_page_cmd": false,
+  "telemetry_log": false,
+  "persistent_event_log": false,
+  "supported_log_pages_log": false,
+  "telemetry_data_area_4": false,
+  "other": 0
+ },
+ "nvme_maximum_data_transfer_pages": 512,
+ "nvme_composite_temperature_threshold": {
+  "warning": 78,
+  "critical": 82
+ },
+ "temperature": {
+  "op_limit_max": 78,
+  "critical_limit_max": 82,
+  "current": 42
+ },
+ "nvme_power_states": [
+  {
+   "non_operational_state": false,
+   "relative_read_latency": 0,
+   "relative_read_throughput": 0,
+   "relative_write_latency": 0,
+   "relative_write_throughput": 0,
+   "entry_latency_us": 0,
+   "exit_latency_us": 0,
+   "max_power": {
+    "value": 800,
+    "scale": 2,
+    "units_per_watt": 100
+   }
+  },
+  {
+   "non_operational_state": false,
+   "relative_read_latency": 1,
+   "relative_read_throughput": 1,
+   "relative_write_latency": 1,
+   "relative_write_throughput": 1,
+   "entry_latency_us": 0,
+   "exit_latency_us": 0,
+   "max_power": {
+    "value": 390,
+    "scale": 2,
+    "units_per_watt": 100
+   }
+  },
+  {
+   "non_operational_state": false,
+   "relative_read_latency": 2,
+   "relative_read_throughput": 2,
+   "relative_write_latency": 2,
+   "relative_write_throughput": 2,
+   "entry_latency_us": 0,
+   "exit_latency_us": 0,
+   "max_power": {
+    "value": 200,
+    "scale": 2,
+    "units_per_watt": 100
+   }
+  },
+  {
+   "non_operational_state": true,
+   "relative_read_latency": 3,
+   "relative_read_throughput": 3,
+   "relative_write_latency": 3,
+   "relative_write_throughput": 3,
+   "entry_latency_us": 1500,
+   "exit_latency_us": 1500,
+   "max_power": {
+    "value": 500,
+    "scale": 1,
+    "units_per_watt": 10000
+   }
+  },
+  {
+   "non_operational_state": true,
+   "relative_read_latency": 4,
+   "relative_read_throughput": 4,
+   "relative_write_latency": 4,
+   "relative_write_throughput": 4,
+   "entry_latency_us": 6000,
+   "exit_latency_us": 14000,
+   "max_power": {
+    "value": 50,
+    "scale": 1,
+    "units_per_watt": 10000
+   }
+  },
+  {
+   "non_operational_state": true,
+   "relative_read_latency": 5,
+   "relative_read_throughput": 5,
+   "relative_write_latency": 5,
+   "relative_write_throughput": 5,
+   "entry_latency_us": 50000,
+   "exit_latency_us": 80000,
+   "max_power": {
+    "value": 30,
+    "scale": 1,
+    "units_per_watt": 10000
+   }
+  }
+ ],
+ "smart_status": {
+  "passed": true,
+  "nvme": {
+   "value": 0
+  }
+ },
+ "nvme_smart_health_information_log": {
+  "nsid": -1,
+  "critical_warning": 0,
+  "temperature": 42,
+  "available_spare": 100,
+  "available_spare_threshold": 10,
+  "percentage_used": 7,
+  "data_units_read": 24337441,
+  "data_units_written": 22605285,
+  "host_reads": 355919038,
+  "host_writes": 442413773,
+  "controller_busy_time": 2182,
+  "power_cycles": 1667,
+  "power_on_hours": 15503,
+  "unsafe_shutdowns": 49,
+  "media_errors": 0,
+  "num_err_log_entries": 0,
+  "warning_temp_time": 0,
+  "critical_comp_time": 0,
+  "temperature_sensors": [
+   42
+  ]
+ },
+ "spare_available": {
+  "current_percent": 100,
+  "threshold_percent": 10
+ },
+ "endurance_used": {
+  "current_percent": 7
+ },
+ "host_reads": {
+  "units": 24337441,
+  "bytes_per_unit": 512000,
+  "string": "12.4 TB",
+  "commands": 355919038
+ },
+ "host_writes": {
+  "units": 22605285,
+  "bytes_per_unit": 512000,
+  "string": "11.5 TB",
+  "commands": 442413773
+ },
+ "power_cycle_count": 1667,
+ "power_on_time": {
+  "hours": 15503
+ },
+ "nvme_features": {
+  "arbitration": {
+   "fid": 1,
+   "value": 1059000067,
+   "arbitration_burst": 3,
+   "low_priority_weight": 15,
+   "medium_priority_weight": 31,
+   "high_priority_weight": 63
+  },
+  "power_management": {
+   "fid": 2,
+   "value": 5,
+   "power_state": 5,
+   "workload_hint": 0
+  },
+  "temperature_threshold": {
+   "fid": 4,
+   "value": 351,
+   "over_threshold": 78,
+   "under_threshold": -20
+  },
+  "volatile_write_cache": {
+   "fid": 6,
+   "value": 1,
+   "enabled": true
+  },
+  "number_of_queues": {
+   "fid": 7,
+   "value": 458759,
+   "submission_queues": 8,
+   "completion_queues": 8
+  },
+  "interrupt_coalescing": {
+   "fid": 8,
+   "value": 0,
+   "threshold": 1,
+   "time_us": 0
+  },
+  "write_atomicity_normal": {
+   "fid": 10,
+   "value": 0,
+   "disable_normal": false
+  },
+  "async_event_configuration": {
+   "fid": 11,
+   "value": 31,
+   "smart_warnings": 31
+  },
+  "autonomous_power_state_transition": {
+   "fid": 12,
+   "value": 1,
+   "enabled": true
+  },
+  "host_controlled_thermal_management": {
+   "fid": 16,
+   "value": 0
+  }
+ },
+ "nvme_error_information_log": {
+  "size": 128,
+  "read": 16,
+  "unread": 0
+ },
+ "nvme_self_test_log": {
+  "nsid": -1,
+  "current_self_test_operation": {
+   "value": 0,
+   "string": "No self-test in progress"
+  },
+  "table": [
+   {
+    "self_test_code": {
+     "value": 1,
+     "string": "Short"
+    },
+    "self_test_result": {
+     "value": 0,
+     "string": "Completed without error"
+    },
+    "power_on_hours": 15504
+   },
+   {
+    "self_test_code": {
+     "value": 1,
+     "string": "Short"
+    },
+    "self_test_result": {
+     "value": 1,
+     "string": "Aborted: Self-test command"
+    },
+    "power_on_hours": 15504
+   }
+  ]
+ },
+ "nvme_firmware_slot_log": {
+  "active_slot": 1,
+  "table": [
+   {
+    "slot": 1,
+    "active": true,
+    "read_only": false,
+    "firmware": "AALA5111"
+   },
+   {
+    "slot": 2,
+    "active": false,
+    "firmware": "AALA5106"
+   }
+  ]
+ }
+}

@@ -1,0 +1,98 @@
+smartctl-nvme-7\smartctl.exe -x /dev/pd2
+# Exitcode: 0
+smartctl pre-8.0 2026-12-24 [x86_64-w64-mingw32-w11-26H2] (local build)
+Copyright (C) 2002-26, Bruce Allen, Christian Franke, www.smartmontools.org
+
+=== START OF INFORMATION SECTION ===
+Model Number:                       SAMSUNG MZVL4512HBLU-00BH1
+Serial Number:                      S4EWNF0M555123
+Firmware Version:                   HPS3NHAV
+PCI Vendor/Subsystem ID:            0x144d
+IEEE OUI Identifier:                0x002538
+Controller ID:                      7
+NVMe Version:                       1.4
+Number of Namespaces:               1
+Namespace 1 Size/Capacity:          512.110.190.592 [512 GB]
+Namespace 1 Utilization:            0
+Namespace 1 Formatted LBA Size:     512
+Namespace 1 IEEE EUI-64: 000000 0000000000
+Local Time is:                      Thu Dec 24 08:34:04 2026 MZ
+Firmware Updates (0x16):            3 Slots, no Reset required
+Optional Admin Commands (0x0017):   Security Format Frmw_DL Self_Test
+Optional NVM Commands (0x005e):     Wr_Unc DS_Mngmt Wr_Zero Sav/Sel_Feat Timestmp
+Log Page Attributes (0x0f):         S/H_per_NS Cmd_Eff_Lg Ext_Get_Lg Telmtry_Lg
+Maximum Data Transfer Size:         32 Pages
+Warning  Comp. Temp. Threshold:     83 Celsius
+Critical Comp. Temp. Threshold:     85 Celsius
+
+Supported Power States
+St Op     Max   Active     Idle   RL RT WL WT  Ent_Lat  Ex_Lat
+ 0 +     5.94W       -        -    0  0  0  0        0       0
+ 1 +     5.29W       -        -    1  1  1  1        0       0
+ 2 +     2.86W       -        -    2  2  2  2        0       0
+ 3 -   0.0500W       -        -    3  3  3  3      200    2800
+ 4 -   0.0050W       -        -    4  4  4  4     4000   19000
+
+Supported LBA Sizes (NSID 0x1)
+Id Fmt  Data  Metadt  Rel_Perf
+ 0 +     512       0         0
+ 1 -    4096       0         0
+
+=== START OF SMART DATA SECTION ===
+SMART overall-health self-assessment test result: PASSED
+
+SMART/Health Information (NVMe Log 0x02, NSID 0xffffffff)
+Critical Warning:                   0x00
+Temperature:                        36 Celsius
+Available Spare:                    100%
+Available Spare Threshold:          5%
+Percentage Used:                    5%
+Data Units Read:                    38.382.981 [19,6 TB]
+Data Units Written:                 32.720.903 [16,7 TB]
+Host Read Commands:                 706.094.251
+Host Write Commands:                604.537.128
+Controller Busy Time:               1.140
+Power Cycles:                       424
+Power On Hours:                     3.205
+Unsafe Shutdowns:                   12
+Media and Data Integrity Errors:    0
+Error Information Log Entries:      0
+Warning  Comp. Temperature Time:    0
+Critical Comp. Temperature Time:    0
+Temperature Sensor 1:               36 Celsius
+
+Supported Features (NVMe Get Features, current values)
+FID  Name                               Value
+0x01 Arbitration                        Burst: 4, Low: 3, Medium: 3, High: 3
+0x02 Power Management                   Power State: 4, Workload Hint: 0
+0x04 Temperature Threshold              Over: 83 Celsius
+0x06 Volatile Write Cache               Enabled
+0x07 Number of Queues                   Submission Queues: 16, Completion Queues: 16
+0x08 Interrupt Coalescing               Threshold: 1, Time: 0 us
+0x0a Write Atomicity Normal             Disable Normal: no
+0x0b Asynchronous Event Configuration   SMART Warnings: 0x1f
+0x0c Autonomous Power State Transition  Enabled
+0x0d Host Memory Buffer                 Enabled, Size: 16384 pages
+0x10 Host Controlled Thermal Mgmt       TMT1: 81 Celsius, TMT2: 83 Celsius
+
+Error Information (NVMe Log 0x01, 16 of 64 entries)
+No Errors Logged
+
+Self-test Log (NVMe Log 0x06, NSID 0xffffffff)
+Self-test status: No self-test in progress
+No Self-tests Logged
+
+Firmware Slot Information (NVMe Log 0x03)
+Active Slot:     1
+Slot Firmware
+ 1   HPS3NHAV (active)
+ 2   -
+ 3   -
+
+Sanitize Status (NVMe Log 0x81)
+Sanitize Capabilities:              Block_Erase
+Most Recent Sanitize Operation:     Completed successfully
+Global Data Erased:                 Yes
+Est. Time Block Erase:              not reported
+
+
