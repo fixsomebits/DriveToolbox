@@ -261,6 +261,14 @@ static void extract(Drive & d)
   }
 }
 
+std::string selftest_log(const json & j)
+{
+  const json * t = jget(j, { "nvme_self_test_log", "table" });
+  if (!t) t = jget(j, { "ata_smart_self_test_log", "extended", "table" });
+  if (!t) t = jget(j, { "ata_smart_self_test_log", "standard", "table" });
+  return t ? t->dump(-1, ' ', false, json::error_handler_t::replace) : "[]";
+}
+
 int64_t attr_count(const json & a)
 {
   // Manufacturers use the same number for different things. The drive database knows the name

@@ -633,7 +633,7 @@ static void worker_refresh(HWND hwnd, int gen)
 // Self-tests
 
 struct StResult { std::string dev; std::wstring msg; bool ok; bool abort; };
-struct PollResult { std::string dev; bool running; int percent; };
+struct PollResult { std::string dev; bool running; int percent; bool answer; };
 
 static Drive * find_drive(const std::string & dev)
 {
@@ -722,15 +722,17 @@ static void poll_selftests()
     for (const auto & t : todo) {
       std::string out;
       unsigned code = 0;
-      auto r = new PollResult{ t.first, false, -1 };
+      auto r = new PollResult{ t.first, false, -1, false };
       if (run_smartctl(L"-c -l selftest -j " + t.second, out, code)) {
         try {
           json j = json::parse(strip_to_json(out));
-          if (jget(j, { "nvme_self_test_log" })) {
+          if (jget(j, { "nvme_self_test_log", "current_self_test_operation" })) {
+            r->answer = true;
             r->running = jint(j, { "nvme_self_test_log", "current_self_test_operation", "value" }, 0) != 0;
             r->percent = (int)jint(j, { "nvme_self_test_log", "current_self_test_completion_percent" }, -1);
           }
-          else {
+          else if (jget(j, { "ata_smart_data", "self_test", "status", "value" })) {
+            r->answer = true;
             int64_t st = jint(j, { "ata_smart_data", "self_test", "status", "value" }, 0);
             r->running = (st >> 4) == 0xf;
             int64_t rem = jint(j, { "ata_smart_data", "self_test", "status", "remaining_percent" }, -1);
@@ -2294,6 +2296,8 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         else {
           d->selftest.running = true;
           d->selftest.percent_done = 0;
+          d->selftest.silent = 0;
+          d->selftest.log_before = selftest_log(d->j);
           d->selftest.status = tr(S_ST_STARTED);
           SetTimer(hwnd, TIMER_POLL, 5000, nullptr);
         }
@@ -2323,6 +2327,10 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
       Drive * d = find_drive(r->dev);
       if (!d)
         return 0;
+      // A drive that is busy may miss a question. That does not mean that the test is over
+      if (!r->answer && d->selftest.running && ++d->selftest.silent < 6)
+        return 0;
+      d->selftest.silent = 0;
       if (r->running) {
         d->selftest.percent_done = r->percent;
       }
@@ -2353,7 +2361,10 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (res.empty()) res = utf8_to_w(jstr((*t)[0], { "status", "string" }));
           }
           if (!nd->selftest.running)
-            nd->selftest.status = was_aborted ? prev : fmt(tr(S_ST_DONE), res);
+            nd->selftest.status = was_aborted ? prev
+              : g_drives[i]->selftest.log_before == selftest_log(nd->j) ? tr(S_ST_NOT_RUN) : fmt(tr(S_ST_DONE), res);
+          else
+            nd->selftest.log_before = g_drives[i]->selftest.log_before;
           g_drives[i] = std::move(nd);
           set_status(g_drives[i]->name() + L": " + g_drives[i]->selftest.status);
           if (g_drives[i]->selftest.running)
