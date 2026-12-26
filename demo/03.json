@@ -21,7 +21,7 @@
    "smartctl",
    "-x",
    "-j",
-   "/dev/pd2"
+   "/dev/sdc"
   ],
   "exit_status": 0
  },
@@ -30,8 +30,8 @@
   "asctime": "Thu Dec 24 08:33:45 2026 MZ"
  },
  "device": {
-  "name": "/dev/pd2",
-  "info_name": "/dev/pd2",
+  "name": "/dev/sdc",
+  "info_name": "/dev/sdc",
   "type": "nvme",
   "protocol": "NVMe"
  },
@@ -514,5 +514,6 @@
    "string": "Never sanitized"
   },
   "global_data_erased": false
- }
+ },
+ "demo_letters": "E:"
 }

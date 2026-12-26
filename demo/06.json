@@ -30,7 +30,7 @@
   "asctime": "Thu Dec 24 08:33:45 2026 MZ"
  },
  "device": {
-  "name": "/dev/sdd",
+  "name": "/dev/sdf",
   "info_name": "/dev/pd2",
   "type": "nvme",
   "protocol": "NVMe"

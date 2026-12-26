@@ -90,6 +90,18 @@ static std::wstring trim(const std::wstring & s)
   return (a == std::wstring::npos) ? L"" : s.substr(a, b - a + 1);
 }
 
+std::wstring Drive::name() const
+{
+  return disk_no >= 0 ? fmt(tr(S_DISK), std::to_wstring(disk_no)) : utf8_to_w(dev_name);
+}
+
+std::wstring Drive::name_letters() const
+{
+  return name() + (letters.empty() ? L"" : L" (" + letters + L")");
+}
+
+std::wstring Drive::smartctl_name() const { return utf8_to_w(dev_name + "  (-d " + dev_type + ")"); }
+
 std::wstring Drive::type_label() const
 {
   const wchar_t * dash = current_language() == L_DE || current_language() == L_NL ? L"-" : L" ";

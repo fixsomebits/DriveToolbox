@@ -21,7 +21,7 @@
    "smartctl",
    "-x",
    "-j",
-   "/dev/pd0"
+   "/dev/sda"
   ],
   "exit_status": 0
  },
@@ -30,8 +30,8 @@
   "asctime": "Thu Dec 24 08:33:44 2026 MZ"
  },
  "device": {
-  "name": "/dev/pd0",
-  "info_name": "/dev/pd0",
+  "name": "/dev/sda",
+  "info_name": "/dev/sda",
   "type": "ata",
   "protocol": "ATA"
  },
@@ -1508,5 +1508,6 @@
  },
  "seagate_farm_log": {
   "supported": false
- }
+ },
+ "demo_letters": "D:"
 }

@@ -23,6 +23,7 @@ struct Finding {
 
 struct SelfTestState {
   bool running = false;
+  bool starting = false;    // smartctl has been asked to start it
   int  percent_done = -1;   // -1: unknown
   std::wstring status;      // last status text
 };
@@ -50,6 +51,8 @@ struct Drive {
   int      rotation_rate = -1;                  // 0 = SSD
   bool     is_usb = false;
   int      bus = -1;                            // STORAGE_BUS_TYPE reported by Windows, -1 = unknown
+  int      disk_no = -1;                        // number in the Disk Management of Windows, -1 = unknown
+  std::wstring letters;                         // drive letters, e.g. "C:, D:"
   bool     no_medium = false;                   // empty card reader slot
   bool     selftest_supported = false;
   int      selftest_short_min = -1, selftest_long_min = -1;
@@ -62,6 +65,9 @@ struct Drive {
   // Helpers
   bool is_nvme() const { return protocol == "NVMe"; }
   bool is_ata()  const { return protocol == "ATA"; }
+  std::wstring name() const;            // "Disk 0", or the name used by smartctl if Windows does not know it
+  std::wstring name_letters() const;    // "Disk 0 (C:, D:)"
+  std::wstring smartctl_name() const;   // "/dev/sda  (-d ata)"
   std::wstring type_label() const;      // e.g. "NVMe", "SATA SSD", "USB (NVMe)"
 };
 

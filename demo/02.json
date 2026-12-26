@@ -21,7 +21,7 @@
    "smartctl",
    "-x",
    "-j",
-   "/dev/pd1"
+   "/dev/sdb"
   ],
   "exit_status": 0
  },
@@ -30,8 +30,8 @@
   "asctime": "Thu Dec 24 08:33:44 2026 MZ"
  },
  "device": {
-  "name": "/dev/pd1",
-  "info_name": "/dev/pd1",
+  "name": "/dev/sdb",
+  "info_name": "/dev/sdb",
   "type": "nvme",
   "protocol": "NVMe"
  },
@@ -405,5 +405,6 @@
     "firmware": "AALA5106"
    }
   ]
- }
+ },
+ "demo_letters": "C:"
 }

@@ -30,7 +30,7 @@
   "asctime": "Thu Dec 24 08:34:05 2026 MZ"
  },
  "device": {
-  "name": "/dev/pd3",
+  "name": "/dev/sdd",
   "info_name": "/dev/pd2",
   "type": "nvme",
   "protocol": "NVMe"
@@ -382,5 +382,6 @@
    "string": "Completed successfully"
   },
   "global_data_erased": true
- }
+ },
+ "demo_letters": "F:, G:"
 }

@@ -18,6 +18,8 @@ the data and presents it in a clear, colour-coded interface.
 - **Plain-language assessment**: the reasons behind the rating, such as
   reallocated or pending sectors, NVMe critical warnings, spare below
   threshold, endurance used up, high temperature, failed self-tests.
+- **Names you know**: drives have the number from the Disk Management of
+  Windows and their drive letters. The name for `smartctl` is in the details.
 - **Key figures**: temperature, power-on hours, power cycles, data written and
   read, remaining life.
 - **One table layout for all drives**: ATA attributes and the NVMe health log

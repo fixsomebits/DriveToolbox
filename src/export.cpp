@@ -78,9 +78,9 @@ static std::string html_drive(const Drive & d, int idx)
   std::string s;
   s += "<section class=\"drive " + std::string(health_css(d.health)) + "\" id=\"d" + std::to_string(idx) + "\">\n";
   s += "<div class=\"head\"><div class=\"badge\">" + h8(health_text(d.health)) + "</div><div>";
-  s += "<h2>" + h8(d.model.empty() ? utf8_to_w(d.dev_name) : d.model) + "</h2>";
+  s += "<h2>" + h8(d.model.empty() ? d.name() : d.model) + "</h2>";
   s += "<div class=\"sub\">" + h8(d.type_label()) + " · " + h8(fmt_capacity(d.capacity_bytes)) +
-       " · " + h8(d.interface_str) + " · " + html_escape(d.dev_name) + "</div></div></div>\n";
+       " · " + h8(d.interface_str) + " · " + h8(d.name_letters()) + "</div></div></div>\n";
 
   // Tiles
   struct { StrId label; std::wstring value; } tiles[] = {
@@ -117,7 +117,8 @@ static std::string html_drive(const Drive & d, int idx)
   s += html_kv(tr(S_FIRMWARE), d.firmware);
   s += html_kv(tr(S_CAPACITY), d.capacity_bytes ? fmt_capacity(d.capacity_bytes) + L" (" + fmt_int((int64_t)d.capacity_bytes) + L" Bytes)" : L"");
   s += html_kv(tr(S_INTERFACE), d.interface_str);
-  s += html_kv(tr(S_DEVICE), utf8_to_w(d.dev_name + " (-d " + d.dev_type + ")"));
+  s += html_kv(tr(S_DEVICE), d.name_letters());
+  s += html_kv(tr(S_SMARTCTL_NAME), d.smartctl_name());
   s += "</table>\n";
 
   // Attributes (same columns for ATA and NVMe)
@@ -223,7 +224,7 @@ static std::string text_report(const std::vector<const Drive *> & drives)
   s += u8(std::wstring(tr(S_REPORT_COMPUTER)) + L": " + computer_name() + L"\r\n" + tr(S_REPORT_DATE) + L": " + now_string(false)) + "\r\n\r\n";
   for (const Drive * d : drives) {
     s += "==============================================================================\r\n";
-    s += u8(d->model) + "  (" + d->dev_name + ", -d " + d->dev_type + ")  " + u8(tr(S_FINDINGS)) + ": " + u8(health_text(d->health)) + "\r\n";
+    s += u8(d->model) + "  –  " + u8(d->name_letters()) + "  –  " + d->dev_name + " -d " + d->dev_type + "  –  " + u8(tr(S_FINDINGS)) + ": " + u8(health_text(d->health)) + "\r\n";
     for (const auto & f : d->findings)
       s += "  - " + u8(f.text) + "\r\n";
     s += "==============================================================================\r\n";
@@ -251,6 +252,10 @@ static std::string json_report(const std::vector<const Drive *> & drives)
     json e;
     e["device"] = d->dev_name;
     e["type"] = d->dev_type;
+    if (d->disk_no >= 0)
+      e["disk_number"] = d->disk_no;
+    if (!d->letters.empty())
+      e["drive_letters"] = u8(d->letters);
     static const char * const hn[] = { "unknown", "good", "caution", "bad" };
     e["health"] = hn[(int)d->health + 1];
     e["findings"] = json::array();
@@ -287,7 +292,7 @@ static std::string csv_report(const std::vector<const Drive *> & drives)
   std::vector<std::wstring> head = {
     tr(S_DEVICE), tr(S_MODEL), tr(S_SERIAL), tr(S_FIRMWARE), tr(S_INTERFACE), tr(S_CAPACITY) + std::wstring(L" (GB)"),
     tr(S_FINDINGS), tr(S_T_LIFE) + std::wstring(L" (%)"), tr(S_T_TEMP) + std::wstring(L" (°C)"), tr(S_T_HOURS),
-    tr(S_T_CYCLES), tr(S_T_WRITTEN) + std::wstring(L" (GB)"), tr(S_T_READ) + std::wstring(L" (GB)"), tr(S_C_DESC) };
+    tr(S_T_CYCLES), tr(S_T_WRITTEN) + std::wstring(L" (GB)"), tr(S_T_READ) + std::wstring(L" (GB)"), tr(S_C_DESC), tr(S_SMARTCTL_NAME) };
   std::string s = "\xEF\xBB\xBF";
   for (size_t i = 0; i < head.size(); i++)
     s += (i ? sep : "") + csv_field(head[i]);
@@ -299,9 +304,9 @@ static std::string csv_report(const std::vector<const Drive *> & drives)
     for (const auto & f : d->findings)
       notes += (notes.empty() ? L"" : L" | ") + f.text;
     std::vector<std::wstring> row = {
-      utf8_to_w(d->dev_name), d->model, d->serial, d->firmware, d->type_label(),
+      d->name_letters(), d->model, d->serial, d->firmware, d->type_label(),
       gb((int64_t)d->capacity_bytes), health_text(d->health), num(life_left(*d)), num(d->temperature),
-      num(d->power_on_hours), num(d->power_cycles), gb(d->bytes_written), gb(d->bytes_read), notes };
+      num(d->power_on_hours), num(d->power_cycles), gb(d->bytes_written), gb(d->bytes_read), notes, utf8_to_w(d->dev_name + " -d " + d->dev_type) };
     for (size_t i = 0; i < row.size(); i++)
       s += (i ? sep : "") + csv_field(row[i]);
     s += "\r\n";

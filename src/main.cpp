@@ -129,7 +129,8 @@ static HWND g_btn[NUM_BTN];
 static HWND g_st_btn[3], g_st_progress, g_st_label;
 static int  g_dpi = 96;
 static HFONT g_font, g_font_bold, g_font_small, g_font_title, g_font_big, g_font_tile, g_font_mono, g_font_header;
-static HBRUSH g_br_bg, g_br_panel;
+static HBRUSH g_br_bg, g_br_panel, g_br_tab;
+static COLORREF g_tab_color;       // background of the tab pages, depends on the theme of Windows
 static ULONG_PTR g_gdiplus_token;
 
 static std::vector<std::unique_ptr<Drive>> g_drives;
@@ -388,21 +389,56 @@ static void find_db_arg()
   g_db_arg = lost && GetFileAttributesW(db.c_str()) != INVALID_FILE_ATTRIBUTES ? L"-B drivedb.h " : L"";
 }
 
-// How the drive is connected (STORAGE_BUS_TYPE), -1 if unknown. dev: /dev/sda, /dev/pd0
-static int query_bus(const std::string & dev)
+// Number of the disk in Windows for a name of smartctl (/dev/sda, /dev/pd0), -1 if it has none
+static int disk_number(const std::string & dev)
 {
-  int n = -1;
   if (!dev.compare(0, 7, "/dev/sd") && dev.size() >= 8 && dev.size() <= 9) {
-    n = 0;
+    int n = 0;
     for (size_t i = 7; i < dev.size(); i++) {
       if (dev[i] < 'a' || dev[i] > 'z')
         return -1;
       n = n * 26 + (dev[i] - 'a' + 1);
     }
-    n--;
+    return n - 1;
   }
-  else if (!dev.compare(0, 7, "/dev/pd") && dev.size() >= 8 && dev.size() <= 10 && dev.find_first_not_of("0123456789", 7) == std::string::npos)
-    n = atoi(dev.c_str() + 7);
+  if (!dev.compare(0, 7, "/dev/pd") && dev.size() >= 8 && dev.size() <= 10 && dev.find_first_not_of("0123456789", 7) == std::string::npos)
+    return atoi(dev.c_str() + 7);
+  return -1;
+}
+
+// Letters of all volumes that have a part on this disk
+static std::wstring drive_letters(int disk)
+{
+  std::wstring r;
+  const DWORD used = GetLogicalDrives();
+  for (int i = 0; i < 26 && disk >= 0; i++) {
+    const wchar_t c = (wchar_t)(L'A' + i);
+    if (!(used & (1u << i)))
+      continue;
+    const UINT type = GetDriveTypeW((std::wstring(1, c) + L":\\").c_str());
+    if (type != DRIVE_FIXED && type != DRIVE_REMOVABLE)      // do not wake up network drives
+      continue;
+    HANDLE h = CreateFileW((std::wstring(L"\\\\.\\") + c + L":").c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE)
+      continue;
+    alignas(VOLUME_DISK_EXTENTS) BYTE buf[sizeof(VOLUME_DISK_EXTENTS) + 63 * sizeof(DISK_EXTENT)] = {};
+    DWORD got = 0;
+    if (DeviceIoControl(h, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, nullptr, 0, buf, sizeof(buf), &got, nullptr)) {
+      const auto * e = (const VOLUME_DISK_EXTENTS *)buf;
+      for (DWORD n = 0; n < e->NumberOfDiskExtents && n < 64; n++)
+        if ((int)e->Extents[n].DiskNumber == disk) {
+          r += (r.empty() ? L"" : L", ") + std::wstring(1, c) + L":";
+          break;
+        }
+    }
+    CloseHandle(h);
+  }
+  return r;
+}
+
+// How the drive is connected (STORAGE_BUS_TYPE), -1 if unknown
+static int query_bus(int n)
+{
   if (n < 0)
     return -1;
   HANDLE h = CreateFileW((L"\\\\.\\PhysicalDrive" + std::to_wstring(n)).c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
@@ -431,7 +467,9 @@ static void read_drive_json(Drive & d)
     }
     d.exit_status = (int)code;
   }
-  d.bus = query_bus(d.dev_name);
+  d.disk_no = disk_number(d.dev_name);
+  d.bus = query_bus(d.disk_no);
+  d.letters = drive_letters(d.disk_no);
   analyze_drive(d);
   // An empty slot of a card reader and a dead drive look alike here, only the text output tells
   if (d.protocol == "SCSI" && !d.capacity_bytes && run_smartctl(L"-i " + dev_args(d), out, code))
@@ -551,6 +589,8 @@ static void worker_refresh(HWND hwnd, int gen)
       d->dev_name = jstr(d->j, { "device", "name" });
       d->dev_type = jstr(d->j, { "device", "type" });
       d->protocol = jstr(d->j, { "device", "protocol" });
+      d->disk_no = disk_number(d->dev_name);
+      d->letters = utf8_to_w(jstr(d->j, { "demo_letters" }));
       analyze_drive(*d);
     }
     else
@@ -603,6 +643,8 @@ static Drive * find_drive(const std::string & dev)
   return nullptr;
 }
 
+static void update_selftest_controls();
+
 static void start_selftest(int kind) // 0 short, 1 long, 2 abort
 {
   if (g_sel < 0 || g_sel >= (int)g_drives.size())
@@ -626,12 +668,17 @@ static void start_selftest(int kind) // 0 short, 1 long, 2 abort
     }
     int minutes = (kind == 0) ? d.selftest_short_min : d.selftest_long_min;
     std::wstring tm = minutes > 0 ? fmt(tr(S_ST_CONFIRM_TIME), fmt_int(minutes)) : L"";
-    std::wstring q = std::wstring(tr(kind == 0 ? S_ST_ASK_SHORT : S_ST_ASK_LONG)) + L"\n\n" + d.model + L" (" + utf8_to_w(d.dev_name) + L")\n" +
+    std::wstring q = std::wstring(tr(kind == 0 ? S_ST_ASK_SHORT : S_ST_ASK_LONG)) + L"\n\n" + d.model + L" – " + d.name_letters() + L"\n" +
                      tm + (tm.empty() ? L"\n" : L"\n\n") + tr(S_ST_CONFIRM);
     if (MessageBoxW(g_hwnd, q.c_str(), APP_NAME_W, MB_ICONQUESTION | MB_OKCANCEL) != IDOK)
       return;
   }
   std::string dev = d.dev_name;
+  if (Drive * now = kind == 2 ? nullptr : find_drive(dev)) {
+    now->selftest.starting = true;             // a sleeping hard disk needs some seconds to answer
+    now->selftest.status = tr(S_ST_STARTING);
+    update_selftest_controls();
+  }
   std::wstring args = (kind == 0 ? L"-t short " : kind == 1 ? L"-t long " : L"-X ") + dev_args(d);
   HWND hwnd = g_hwnd;
   std::wstring exe = g_smartctl;
@@ -864,7 +911,8 @@ static void fill_details(const Drive & d)
   if (d.capacity_bytes)
     add(tr(S_CAPACITY), fmt_capacity(d.capacity_bytes) + L" (" + fmt_int((int64_t)d.capacity_bytes) + L" Bytes)");
   add(tr(S_INTERFACE), d.interface_str);
-  add(tr(S_DEVICE), w(d.dev_name + "  (-d " + d.dev_type + ")"));
+  add(tr(S_DEVICE), d.name_letters());
+  add(tr(S_SMARTCTL_NAME), d.smartctl_name());
   int64_t lbs = jint(j, { "logical_block_size" }), pbs = jint(j, { "physical_block_size" });
   if (lbs > 0)
     add(pbs > 0 ? tr(S_D_SECTOR) : tr(S_D_LBA_SIZE), fmt_int(lbs) + (pbs > 0 ? L" / " + fmt_int(pbs) : L"") + L" Bytes");
@@ -947,6 +995,12 @@ static void update_selftest_controls()
   const Drive * d = (g_sel >= 0 && g_sel < (int)g_drives.size()) ? g_drives[g_sel].get() : nullptr;
   bool sup = d && d->selftest_supported && d->read_ok;
   bool run = d && d->selftest.running;
+  sup = sup && !(d && d->selftest.starting);
+  // A disabled button must not keep the keyboard
+  HWND focus = GetFocus();
+  for (HWND b : g_st_btn)
+    if (b == focus)
+      SetFocus(g_lv[1]);
   EnableWindow(g_st_btn[0], sup && !run);
   EnableWindow(g_st_btn[1], sup && !run && d && d->selftest_long_min != -1 && !d->is_nvme() ? TRUE : (sup && !run && d && d->is_nvme()));
   EnableWindow(g_st_btn[2], run);
@@ -955,7 +1009,7 @@ static void update_selftest_controls()
     label = fmt(tr(S_ST_RUNNING), d->selftest.percent_done >= 0 ? fmt_int(d->selftest.percent_done) : L"?");
   else if (d && !d->selftest.status.empty())
     label = d->selftest.status;
-  else if (d && !sup)
+  else if (d && !d->selftest_supported)
     label = tr(S_ST_NOT_SUPPORTED);
   SetWindowTextW(g_st_label, label.c_str());
   SendMessageW(g_st_progress, PBM_SETPOS, run && d->selftest.percent_done >= 0 ? d->selftest.percent_done : 0, 0);
@@ -994,6 +1048,36 @@ static int summary_height()
   return S(h);
 }
 
+static void find_tab_color()
+{
+  g_tab_color = GetSysColor(COLOR_WINDOW);
+  if (HTHEME t = OpenThemeData(g_tab, L"TAB")) {
+    HDC screen = GetDC(nullptr), dc = CreateCompatibleDC(screen);
+    HBITMAP bmp = CreateCompatibleBitmap(screen, 40, 40), old = (HBITMAP)SelectObject(dc, bmp);
+    RECT r = { 0, 0, 40, 40 };
+    if (SUCCEEDED(DrawThemeBackground(t, dc, 10 /* TABP_BODY */, 0, &r, nullptr))) {
+      COLORREF c = GetPixel(dc, 20, 20);
+      if (c != CLR_INVALID)
+        g_tab_color = c;
+    }
+    SelectObject(dc, old);
+    DeleteObject(bmp);
+    DeleteDC(dc);
+    ReleaseDC(nullptr, screen);
+    CloseThemeData(t);
+  }
+  if (g_br_tab)
+    DeleteObject(g_br_tab);
+  g_br_tab = CreateSolidBrush(g_tab_color);
+}
+
+// Windows likes to move the old picture of a window along with it. The parts overlap while they are
+// moved, so that would leave traces of buttons all over the place
+static void move(HWND h, int x, int y, int w, int hh)
+{
+  SetWindowPos(h, nullptr, x, y, w, hh, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS | SWP_NOREDRAW);
+}
+
 static void layout()
 {
   RECT rc;
@@ -1010,18 +1094,18 @@ static void layout()
     SIZE sz = text_size(hdc, t, g_font_bold);
     int bw = sz.cx + S(28) + (i > 0 ? S(16) : 0);
     x -= bw;
-    MoveWindow(g_btn[i], x, (hh - S(36)) / 2, bw, S(36), TRUE);
+    move(g_btn[i], x, (hh - S(36)) / 2, bw, S(36));
     x -= S(6);
   }
   ReleaseDC(g_hwnd, hdc);
 
   int top = hh + m, bottom = H - sh - m;
-  MoveWindow(g_list, m, top, lw, max(0, bottom - top), TRUE);
+  move(g_list, m, top, lw, max(0, bottom - top));
   int rx = m + lw + m, rw = max(0, W - rx - m);
   int sumh = min(summary_height(), max(0, bottom - top - S(160)));
-  MoveWindow(g_summary, rx, top, rw, sumh, TRUE);
+  move(g_summary, rx, top, rw, sumh);
   int ty = top + sumh + m;
-  MoveWindow(g_tab, rx, ty, rw, max(0, bottom - ty), TRUE);
+  move(g_tab, rx, ty, rw, max(0, bottom - ty));
 
   RECT tr_ = { 0, 0, rw, max(0, bottom - ty) };
   TabCtrl_AdjustRect(g_tab, FALSE, &tr_);
@@ -1036,19 +1120,19 @@ static void layout()
         HDC dc = GetDC(g_hwnd);
         int bw = text_size(dc, t, g_font).cx + S(24);
         ReleaseDC(g_hwnd, dc);
-        MoveWindow(g_st_btn[b], bx, cy + pad, bw, bh, TRUE);
+        move(g_st_btn[b], bx, cy + pad, bw, bh);
         bx += bw + S(6);
       }
-      MoveWindow(g_st_label, bx + S(8), cy + pad + S(6), max(0, cx + cw - bx - S(16) - S(160)), S(20), TRUE);
-      MoveWindow(g_st_progress, cx + cw - S(160) - pad, cy + pad + S(7), S(160), S(16), TRUE);
-      MoveWindow(g_lv[1], cx, cy + bh + 2 * pad, cw, max(0, ch - bh - 2 * pad), TRUE);
+      const bool bar = g_sel >= 0 && g_sel < (int)g_drives.size() && g_drives[g_sel]->selftest.running;
+      move(g_st_label, bx + S(8), cy + pad + S(6), max(0, cx + cw - bx - S(16) - (bar ? S(120) : 0)), S(20));
+      move(g_st_progress, cx + cw - S(120) - pad, cy + pad + S(7), S(120), S(16));
+      move(g_lv[1], cx, cy + bh + 2 * pad, cw, max(0, ch - bh - 2 * pad));
     }
     else
-      MoveWindow(g_lv[i], cx, cy, cw, ch, TRUE);
+      move(g_lv[i], cx, cy, cw, ch);
   }
-  MoveWindow(g_raw, cx, cy, cw, ch, TRUE);
-  InvalidateRect(g_tab, nullptr, TRUE);      // the buttons may have moved and left traces
-  InvalidateRect(g_hwnd, nullptr, FALSE);
+  move(g_raw, cx, cy, cw, ch);
+  RedrawWindow(g_hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
 }
 
 static void show_tab(int t)
@@ -1452,14 +1536,14 @@ static void draw_list_item(const DRAWITEMSTRUCT * di)
 
   // Model
   RECT mr = { card.left + S(18), card.top + S(8), pill.left - S(8), card.top + S(34) };
-  draw_text(hdc, d.model.empty() ? utf8_to_w(d.dev_name) : d.model, mr, g_font_bold, C_TEXT, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+  draw_text(hdc, d.model.empty() ? d.name() : d.model, mr, g_font_bold, C_TEXT, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
   // Second line
-  std::wstring l2 = d.type_label() + L" · " + fmt_capacity(d.capacity_bytes);
+  std::wstring l2 = d.name() + L" · " + d.type_label() + L" · " + fmt_capacity(d.capacity_bytes);
   if (d.temperature > 0)
     l2 += L" · " + fmt_int(d.temperature) + L" °C";
   RECT r2 = { card.left + S(18), card.top + S(34), card.right - S(10), card.top + S(54) };
   draw_text(hdc, l2, r2, g_font_small, C_TEXT2, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-  // Third line: life bar or device
+  // Third line: life bar or drive letters
   RECT r3 = { card.left + S(18), card.top + S(56), card.right - S(10), card.bottom - S(8) };
   int life = life_left(d);
   if (d.selftest.running) {
@@ -1481,7 +1565,7 @@ static void draw_list_item(const DRAWITEMSTRUCT * di)
     }
   }
   else {
-    draw_text(hdc, utf8_to_w(d.dev_name), r3, g_font_small, C_TEXT2, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    draw_text(hdc, d.letters, r3, g_font_small, C_TEXT2, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
   }
 }
 
@@ -1492,8 +1576,8 @@ static std::wstring list_tooltip(int item)
   if (item < 0 || item >= (int)g_drives.size())
     return L"";
   const Drive & d = *g_drives[item];
-  std::wstring t = d.model.empty() ? utf8_to_w(d.dev_name) : d.model;
-  t += L"\n" + d.type_label() + L" · " + fmt_capacity(d.capacity_bytes) + L" · " + utf8_to_w(d.dev_name);
+  std::wstring t = d.model.empty() ? d.name() : d.model;
+  t += L"\n" + d.type_label() + L" · " + fmt_capacity(d.capacity_bytes) + L" · " + d.name_letters();
   t += L"\n" + std::wstring(tr(S_FINDINGS)) + L": " + health_label(d.health);
   return t;
 }
@@ -1551,7 +1635,7 @@ static void paint_summary(HWND hwnd, HDC hdc)
   // Title and identification
   int x = cx + D + S(22), y = cy + S(2), right = rc.right - pad;
   RECT tr_ = { x, y, right, y + S(30) };
-  draw_text(hdc, d->model.empty() ? utf8_to_w(d->dev_name) : d->model, tr_, g_font_title, C_TEXT, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
+  draw_text(hdc, d->model.empty() ? d->name() : d->model, tr_, g_font_title, C_TEXT, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
   y += S(32);
   RECT sr = { x, y, right, y + S(20) };
   draw_text(hdc, d->type_label() + L"  ·  " + fmt_capacity(d->capacity_bytes) + L"  ·  " + d->interface_str, sr, g_font, C_TEXT2,
@@ -1559,7 +1643,7 @@ static void paint_summary(HWND hwnd, HDC hdc)
   y += S(28);
   struct { StrId k; std::wstring v; } kv[] = {
     { S_SERIAL, d->serial }, { S_FIRMWARE, d->firmware },
-    { S_DEVICE, utf8_to_w(d->dev_name + "  (-d " + d->dev_type + ")") }, { S_FAMILY, d->family } };
+    { S_DEVICE, d->name_letters() }, { S_FAMILY, d->family } };
   int colw = (right - x) / 2;
   for (int i = 0; i < 4; i++) {
     int kx = x + (i % 2) * colw, ky = y + (i / 2) * S(26);
@@ -1891,14 +1975,15 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
       }
       for (int i = 0; i < 4; i++)
         g_lv[i] = make_lv(hwnd, IDC_LV_ATTR + i);
-      g_raw = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VSCROLL | WS_HSCROLL | ES_MULTILINE | ES_READONLY |
+      g_raw = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_CLIPSIBLINGS | WS_VSCROLL | WS_HSCROLL | ES_MULTILINE | ES_READONLY |
                               ES_AUTOHSCROLL | ES_AUTOVSCROLL, 0, 0, 10, 10, hwnd, (HMENU)IDC_RAW, g_inst, nullptr);
       SendMessageW(g_raw, EM_SETLIMITTEXT, 0, 0);
       for (int i = 0; i < 3; i++)
-        g_st_btn[i] = CreateWindowExW(0, L"BUTTON", L"", WS_CHILD | BS_PUSHBUTTON, 0, 0, 10, 10, hwnd,
+        g_st_btn[i] = CreateWindowExW(0, L"BUTTON", L"", WS_CHILD | WS_CLIPSIBLINGS | BS_PUSHBUTTON, 0, 0, 10, 10, hwnd,
                                       (HMENU)(INT_PTR)(IDC_ST_SHORT + i), g_inst, nullptr);
-      g_st_label = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | SS_LEFT | SS_ENDELLIPSIS, 0, 0, 10, 10, hwnd, (HMENU)IDC_ST_LABEL, g_inst, nullptr);
-      g_st_progress = CreateWindowExW(0, PROGRESS_CLASSW, L"", WS_CHILD, 0, 0, 10, 10, hwnd, (HMENU)IDC_ST_PROGRESS, g_inst, nullptr);
+      g_st_label = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_CLIPSIBLINGS | SS_LEFT | SS_ENDELLIPSIS, 0, 0, 10, 10, hwnd, (HMENU)IDC_ST_LABEL, g_inst, nullptr);
+      g_st_progress = CreateWindowExW(0, PROGRESS_CLASSW, L"", WS_CHILD | WS_CLIPSIBLINGS, 0, 0, 10, 10, hwnd, (HMENU)IDC_ST_PROGRESS, g_inst, nullptr);
+      find_tab_color();
       // Z order: tab control below its pages
       SetWindowPos(g_tab, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
       set_fonts();
@@ -1906,6 +1991,10 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
       show_tab(0);
       return 0;
     }
+    case WM_THEMECHANGED:
+      find_tab_color();
+      layout();
+      return 0;
     case WM_SIZE:
       layout();
       return 0;
@@ -1950,8 +2039,10 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
       HDC dc = (HDC)wp;
       SetBkColor(dc, GetSysColor(COLOR_WINDOW));
       SetTextColor(dc, C_TEXT);
-      if ((HWND)lp == g_raw)
-        return (LRESULT)GetSysColorBrush(COLOR_WINDOW);
+      if ((HWND)lp == g_st_label) {
+        SetBkColor(dc, g_tab_color);
+        return (LRESULT)g_br_tab;
+      }
       return (LRESULT)GetSysColorBrush(COLOR_WINDOW);
     }
     case WM_MEASUREITEM: {
@@ -2185,7 +2276,12 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_APP_STRESULT: {
       std::unique_ptr<StResult> r((StResult *)lp);
       Drive * d = find_drive(r->dev);
+      if (d)
+        d->selftest.starting = false;
       if (!r->ok) {
+        if (d && !r->abort)
+          d->selftest.status.clear();
+        update_selftest_controls();
         MessageBoxW(hwnd, fmt(tr(S_ST_START_FAILED), r->msg).c_str(), APP_NAME_W, MB_ICONWARNING);
         return 0;
       }
@@ -2201,7 +2297,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
           d->selftest.status = tr(S_ST_STARTED);
           SetTimer(hwnd, TIMER_POLL, 5000, nullptr);
         }
-        set_status(utf8_to_w(r->dev) + L": " + d->selftest.status);
+        set_status(d->name() + L": " + d->selftest.status);
       }
       layout();
       update_selftest_controls();
@@ -2234,6 +2330,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         // Finished: read the drive again to show the result
         d->selftest.running = false;
         reread_drive_async(*d);
+        layout();                                 // the line with the progress is gone
       }
       update_selftest_controls();
       InvalidateRect(g_list, nullptr, FALSE);
@@ -2258,7 +2355,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
           if (!nd->selftest.running)
             nd->selftest.status = was_aborted ? prev : fmt(tr(S_ST_DONE), res);
           g_drives[i] = std::move(nd);
-          set_status(utf8_to_w(g_drives[i]->dev_name) + L": " + g_drives[i]->selftest.status);
+          set_status(g_drives[i]->name() + L": " + g_drives[i]->selftest.status);
           if (g_drives[i]->selftest.running)
             SetTimer(hwnd, TIMER_POLL, 5000, nullptr);
           break;

@@ -30,8 +30,8 @@
   "asctime": "Thu Dec 24 08:33:44 2026 MZ"
  },
  "device": {
-  "name": "/dev/sdc",
-  "info_name": "/dev/sdc [SAT]",
+  "name": "/dev/sde",
+  "info_name": "/dev/sde [SAT]",
   "type": "sat",
   "protocol": "ATA"
  },
@@ -1524,5 +1524,6 @@
  },
  "seagate_farm_log": {
   "supported": false
- }
+ },
+ "demo_letters": "H:"
 }

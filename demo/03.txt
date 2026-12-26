@@ -1,4 +1,4 @@
-smartctl.exe -x /dev/pd2
+smartctl.exe -x /dev/sdc
 # Exitcode: 0
 smartctl pre-8.0 2026-12-24 [x86_64-w64-mingw32-w11-26H2] (local build)
 Copyright (C) 2002-26, Bruce Allen, Christian Franke, www.smartmontools.org
