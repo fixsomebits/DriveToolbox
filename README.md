@@ -30,7 +30,8 @@ the data and presents it in a clear, colour-coded interface.
   secure-erase capabilities of NVMe drives) and the full `smartctl -x` output.
 - **Self-tests** of ATA and NVMe drives: start a short or extended self-test,
   follow its progress and abort it. Some drives accept the test but do not run
-  it, or keep no log of their tests. DriveToolbox tells you so.
+  it, or keep no log of their tests. DriveToolbox tells you so. Some Samsung NVMe
+  SSDs, for example, run the next self-test only after a restart of the PC.
 - **Save**: HTML report, text (`smartctl -x`), JSON and CSV overview – always
   for all drives.
 - **Fast start**: drives are read in parallel; a start dialog shows the

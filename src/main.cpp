@@ -2372,6 +2372,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     }
     case WM_APP_REREAD: {
       std::unique_ptr<Drive> nd((Drive *)lp);
+      std::wstring not_run;                      // drive that did not run the test
       for (size_t i = 0; i < g_drives.size(); i++) {
         if (g_drives[i]->dev_name == nd->dev_name) {
           std::wstring prev = g_drives[i]->selftest.status;
@@ -2380,6 +2381,8 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             nd->selftest.status = was_aborted ? prev : selftest_outcome(*g_drives[i], *nd);
           else
             nd->selftest.log_before = g_drives[i]->selftest.log_before;
+          if (!nd->selftest.running && nd->read_ok && !nd->selftest_no_log && nd->selftest.status == tr(S_ST_NOT_RUN))
+            not_run = nd->model + L" – " + g_drives[i]->name_letters();
           g_drives[i] = std::move(nd);
           set_status(g_drives[i]->name() + L": " + g_drives[i]->selftest.status);
           if (g_drives[i]->selftest.running)
@@ -2390,6 +2393,8 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
       layout();
       show_selection();
       InvalidateRect(g_list, nullptr, FALSE);
+      if (!not_run.empty())
+        MessageBoxW(hwnd, (not_run + L"\n\n" + tr(S_ST_NOT_RUN_WHY)).c_str(), APP_NAME_W, MB_ICONINFORMATION);
       return 0;
     }
     case WM_APP_DBDONE: {
