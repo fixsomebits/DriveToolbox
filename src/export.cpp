@@ -146,10 +146,12 @@ static std::string html_drive(const Drive & d, int idx)
   if (stl && stl->is_array() && !stl->empty()) {
     s += "<h3>" + h8(tr(S_TAB_SELFTEST)) + "</h3><table class=\"grid\"><tr><th>" + h8(tr(S_C_NUM)) + "</th><th>" +
          h8(tr(S_C_TYPE)) + "</th><th>" + h8(tr(S_C_STATUS)) + "</th><th>" + h8(tr(S_C_HOURS)) + "</th></tr>\n";
+    // Oldest first, as in the window; the last 10 only
     int n = 0;
-    for (const auto & e : *stl) {
-      if (++n > 10)
-        break;
+    for (auto it = stl->rbegin(); it != stl->rend(); ++it) {
+      const json & e = *it;
+      if (++n + 10 <= (int)stl->size())
+        continue;
       std::string type = jstr(e, { "type", "string" });
       if (type.empty()) type = jstr(e, { "self_test_code", "string" });
       std::string st = jstr(e, { "status", "string" });

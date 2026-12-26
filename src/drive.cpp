@@ -240,6 +240,7 @@ static void extract(Drive & d)
     d.selftest_supported = jbool(j, { "ata_smart_data", "capabilities", "self_tests_supported" });
     d.selftest_short_min = (int)jint(j, { "ata_smart_data", "self_test", "polling_minutes", "short" }, -1);
     d.selftest_long_min  = (int)jint(j, { "ata_smart_data", "self_test", "polling_minutes", "extended" }, -1);
+    d.selftest_no_log    = d.selftest_supported && !jget(j, { "ata_smart_self_test_log" });
   }
 
   // Running self-test
@@ -247,14 +248,14 @@ static void extract(Drive & d)
   d.selftest.percent_done = -1;
   if (d.is_nvme()) {
     if (jint(j, { "nvme_self_test_log", "current_self_test_operation", "value" }, 0) != 0) {
-      d.selftest.running = true;
+      d.selftest.running = d.selftest.seen = true;
       d.selftest.percent_done = (int)jint(j, { "nvme_self_test_log", "current_self_test_completion_percent" }, -1);
     }
   }
   else {
     int64_t st = jint(j, { "ata_smart_data", "self_test", "status", "value" }, 0);
     if ((st >> 4) == 0xf) {
-      d.selftest.running = true;
+      d.selftest.running = d.selftest.seen = true;
       int64_t rem = jint(j, { "ata_smart_data", "self_test", "status", "remaining_percent" }, -1);
       d.selftest.percent_done = (rem >= 0) ? (int)(100 - rem) : -1;
     }
@@ -267,6 +268,19 @@ std::string selftest_log(const json & j)
   if (!t) t = jget(j, { "ata_smart_self_test_log", "extended", "table" });
   if (!t) t = jget(j, { "ata_smart_self_test_log", "standard", "table" });
   return t ? t->dump(-1, ' ', false, json::error_handler_t::replace) : "[]";
+}
+
+// Result of the last self-test: from the log, without a log from the status of the drive
+std::string selftest_result(const json & j)
+{
+  const json * t = jget(j, { "nvme_self_test_log", "table" });
+  if (!t) t = jget(j, { "ata_smart_self_test_log", "extended", "table" });
+  if (!t) t = jget(j, { "ata_smart_self_test_log", "standard", "table" });
+  if (t && t->is_array() && !t->empty()) {
+    std::string s = jstr((*t)[0], { "self_test_result", "string" });
+    return !s.empty() ? s : jstr((*t)[0], { "status", "string" });
+  }
+  return jstr(j, { "ata_smart_data", "self_test", "status", "string" });
 }
 
 int64_t attr_count(const json & a)

@@ -25,6 +25,7 @@ struct SelfTestState {
   bool running = false;
   bool starting = false;    // smartctl has been asked to start it
   int  percent_done = -1;   // -1: unknown
+  bool seen = false;        // the drive itself has reported a running test
   int  silent = 0;          // questions in a row without an answer
   std::string log_before;   // self-test log before the start, to see if the drive really did something
   std::wstring status;      // last status text
@@ -57,6 +58,7 @@ struct Drive {
   std::wstring letters;                         // drive letters, e.g. "C:, D:"
   bool     no_medium = false;                   // empty card reader slot
   bool     selftest_supported = false;
+  bool     selftest_no_log = false;   // ATA: tests are said to be supported, but there is no log of them
   int      selftest_short_min = -1, selftest_long_min = -1;
 
   Health   health = Health::Unknown;
@@ -96,6 +98,7 @@ int64_t attr_count(const json & attr);
 
 // All entries of the self-test log as text, to compare them
 std::string selftest_log(const json & j);
+std::string selftest_result(const json & j);
 
 // JSON helpers (no exceptions for missing keys)
 const json * jget(const json & j, std::initializer_list<const char *> path);

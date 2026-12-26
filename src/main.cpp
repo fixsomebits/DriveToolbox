@@ -670,6 +670,8 @@ static void start_selftest(int kind) // 0 short, 1 long, 2 abort
     std::wstring tm = minutes > 0 ? fmt(tr(S_ST_CONFIRM_TIME), fmt_int(minutes)) : L"";
     std::wstring q = std::wstring(tr(kind == 0 ? S_ST_ASK_SHORT : S_ST_ASK_LONG)) + L"\n\n" + d.model + L" – " + d.name_letters() + L"\n" +
                      tm + (tm.empty() ? L"\n" : L"\n\n") + tr(S_ST_CONFIRM);
+    if (d.selftest_no_log)
+      q += std::wstring(L"\n\n") + tr(S_ST_NO_LOG_ASK);
     if (MessageBoxW(g_hwnd, q.c_str(), APP_NAME_W, MB_ICONQUESTION | MB_OKCANCEL) != IDOK)
       return;
   }
@@ -745,6 +747,21 @@ static void poll_selftests()
     }
     g_poll_busy = false;
   }).detach();
+}
+
+// What to say when a test is over. Some drives accept the command and do nothing
+static std::wstring selftest_outcome(const Drive & before, const Drive & now)
+{
+  const std::wstring res = utf8_to_w(selftest_result(now.j));
+  if (now.selftest_no_log) {
+    // The status alone does not tell "passed" from "never run"
+    const int64_t v = jint(now.j, { "ata_smart_data", "self_test", "status", "value" }, 0) >> 4;
+    if (!before.selftest.seen && v == 0)
+      return tr(S_ST_NOT_RUN);
+  }
+  else if (before.selftest.log_before == selftest_log(now.j))
+    return tr(before.selftest.seen ? S_ST_NO_RESULT : S_ST_NOT_RUN);
+  return res.empty() ? std::wstring(tr(S_ST_NO_RESULT)) : fmt(tr(S_ST_DONE), res);
 }
 
 static void reread_drive_async(const Drive & src)
@@ -823,7 +840,9 @@ static void fill_selftests(const Drive & d)
   if (!t) { t = jget(j, { "nvme_self_test_log", "table" }); nvme = true; }
   int n = 0;
   if (t && t->is_array()) {
-    for (const auto & e : *t) {
+    // The drive reports the newest first. Oldest first here: a test keeps its number when others follow
+    for (auto it = t->rbegin(); it != t->rend(); ++it) {
+      const json & e = *it;
       n++;
       std::wstring type, status, remain, hours, lba;
       int flag = 0;
@@ -852,8 +871,10 @@ static void fill_selftests(const Drive & d)
     }
   }
   if (!n)
-    lv_add(lv, { L"", L"", tr(S_ST_NONE_LOGGED), L"", L"", L"" });
+    lv_add(lv, { L"", L"", tr(d.selftest_no_log ? S_ST_NO_LOG : S_ST_NONE_LOGGED), L"", L"", L"" });
   SendMessageW(lv, WM_SETREDRAW, TRUE, 0);
+  if (n)
+    ListView_EnsureVisible(lv, n - 1, FALSE);
 }
 
 static void fill_errlog(const Drive & d)
@@ -2297,9 +2318,10 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
           d->selftest.running = true;
           d->selftest.percent_done = 0;
           d->selftest.silent = 0;
+          d->selftest.seen = false;
           d->selftest.log_before = selftest_log(d->j);
           d->selftest.status = tr(S_ST_STARTED);
-          SetTimer(hwnd, TIMER_POLL, 5000, nullptr);
+          SetTimer(hwnd, TIMER_POLL, 1000, nullptr);   // soon, to see if the drive really does something
         }
         set_status(d->name() + L": " + d->selftest.status);
       }
@@ -2310,8 +2332,10 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
       return 0;
     }
     case WM_TIMER:
-      if (wp == TIMER_POLL)
+      if (wp == TIMER_POLL) {
+        SetTimer(hwnd, TIMER_POLL, 5000, nullptr);
         poll_selftests();
+      }
       else if (wp == TIMER_ANIM) {
         g_anim++;
         RECT rc;
@@ -2333,6 +2357,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
       d->selftest.silent = 0;
       if (r->running) {
         d->selftest.percent_done = r->percent;
+        d->selftest.seen = true;
       }
       else if (d->selftest.running) {
         // Finished: read the drive again to show the result
@@ -2351,18 +2376,8 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (g_drives[i]->dev_name == nd->dev_name) {
           std::wstring prev = g_drives[i]->selftest.status;
           bool was_aborted = prev == tr(S_ST_ABORTED);
-          // Result of the last self-test from the log
-          std::wstring res;
-          const json * t = jget(nd->j, { "nvme_self_test_log", "table" });
-          if (!t) t = jget(nd->j, { "ata_smart_self_test_log", "extended", "table" });
-          if (!t) t = jget(nd->j, { "ata_smart_self_test_log", "standard", "table" });
-          if (t && t->is_array() && !t->empty()) {
-            res = utf8_to_w(jstr((*t)[0], { "self_test_result", "string" }));
-            if (res.empty()) res = utf8_to_w(jstr((*t)[0], { "status", "string" }));
-          }
           if (!nd->selftest.running)
-            nd->selftest.status = was_aborted ? prev
-              : g_drives[i]->selftest.log_before == selftest_log(nd->j) ? tr(S_ST_NOT_RUN) : fmt(tr(S_ST_DONE), res);
+            nd->selftest.status = was_aborted ? prev : selftest_outcome(*g_drives[i], *nd);
           else
             nd->selftest.log_before = g_drives[i]->selftest.log_before;
           g_drives[i] = std::move(nd);
