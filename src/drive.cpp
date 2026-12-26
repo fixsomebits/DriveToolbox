@@ -244,43 +244,10 @@ static void extract(Drive & d)
   }
 
   // Running self-test
-  d.selftest.running = false;
-  d.selftest.percent_done = -1;
-  if (d.is_nvme()) {
-    if (jint(j, { "nvme_self_test_log", "current_self_test_operation", "value" }, 0) != 0) {
-      d.selftest.running = d.selftest.seen = true;
-      d.selftest.percent_done = (int)jint(j, { "nvme_self_test_log", "current_self_test_completion_percent" }, -1);
-    }
-  }
-  else {
-    int64_t st = jint(j, { "ata_smart_data", "self_test", "status", "value" }, 0);
-    if ((st >> 4) == 0xf) {
-      d.selftest.running = d.selftest.seen = true;
-      int64_t rem = jint(j, { "ata_smart_data", "self_test", "status", "remaining_percent" }, -1);
-      d.selftest.percent_done = (rem >= 0) ? (int)(100 - rem) : -1;
-    }
-  }
-}
-
-std::string selftest_log(const json & j)
-{
-  const json * t = jget(j, { "nvme_self_test_log", "table" });
-  if (!t) t = jget(j, { "ata_smart_self_test_log", "extended", "table" });
-  if (!t) t = jget(j, { "ata_smart_self_test_log", "standard", "table" });
-  return t ? t->dump(-1, ' ', false, json::error_handler_t::replace) : "[]";
-}
-
-// Result of the last self-test: from the log, without a log from the status of the drive
-std::string selftest_result(const json & j)
-{
-  const json * t = jget(j, { "nvme_self_test_log", "table" });
-  if (!t) t = jget(j, { "ata_smart_self_test_log", "extended", "table" });
-  if (!t) t = jget(j, { "ata_smart_self_test_log", "standard", "table" });
-  if (t && t->is_array() && !t->empty()) {
-    std::string s = jstr((*t)[0], { "self_test_result", "string" });
-    return !s.empty() ? s : jstr((*t)[0], { "status", "string" });
-  }
-  return jstr(j, { "ata_smart_data", "self_test", "status", "string" });
+  d.selftest = SelfTestState();
+  const SelfTestSnap snap = selftest_snap(j);
+  if (snap.running)
+    selftest_adopt(d.selftest, snap);
 }
 
 int64_t attr_count(const json & a)

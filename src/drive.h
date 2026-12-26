@@ -10,6 +10,7 @@
 #include <vector>
 #include <cstdint>
 #include "third_party/json.hpp"
+#include "selftest.h"
 
 using json = nlohmann::json;
 
@@ -19,16 +20,6 @@ enum class Health { Unknown = -1, Good = 0, Caution = 1, Bad = 2 };
 struct Finding {
   Health level;          // Good = informational only
   std::wstring text;
-};
-
-struct SelfTestState {
-  bool running = false;
-  bool starting = false;    // smartctl has been asked to start it
-  int  percent_done = -1;   // -1: unknown
-  bool seen = false;        // the drive itself has reported a running test
-  int  silent = 0;          // questions in a row without an answer
-  std::string log_before;   // self-test log before the start, to see if the drive really did something
-  std::wstring status;      // last status text
 };
 
 struct Drive {
@@ -97,8 +88,6 @@ std::string  w_to_utf8(const std::wstring & s);
 int64_t attr_count(const json & attr);
 
 // All entries of the self-test log as text, to compare them
-std::string selftest_log(const json & j);
-std::string selftest_result(const json & j);
 
 // JSON helpers (no exceptions for missing keys)
 const json * jget(const json & j, std::initializer_list<const char *> path);

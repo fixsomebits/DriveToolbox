@@ -127,6 +127,7 @@ static int  g_tip_item = -1;       // list item the tooltip belongs to
 const int NUM_BTN = 4;
 static HWND g_btn[NUM_BTN];
 static HWND g_st_btn[3], g_st_progress, g_st_label;
+static bool g_st_bar = true;           // room for the progress bar next to the buttons
 static int  g_dpi = 96;
 static HFONT g_font, g_font_bold, g_font_small, g_font_title, g_font_big, g_font_tile, g_font_mono, g_font_header;
 static HBRUSH g_br_bg, g_br_panel, g_br_tab;
@@ -632,8 +633,45 @@ static void worker_refresh(HWND hwnd, int gen)
 // ---------------------------------------------------------------------------
 // Self-tests
 
-struct StResult { std::string dev; std::wstring msg; bool ok; bool abort; };
-struct PollResult { std::string dev; bool running; int percent; bool answer; };
+struct StResult { std::string dev; std::wstring msg; bool ok; bool abort; SelfTestSnap before; };
+struct PollResult { std::string dev; int id; SelfTestSnap now; };
+
+// Polling takes longer once the drive has reported the test
+static void set_poll_timer()
+{
+  UINT ms = 0;
+  for (auto & d : g_drives)
+    if (d->selftest.running && ms != 2000)
+      ms = d->selftest.seen ? 5000 : 2000;
+  if (ms)
+    SetTimer(g_hwnd, TIMER_POLL, ms, nullptr);
+  else
+    KillTimer(g_hwnd, TIMER_POLL);
+}
+
+static std::wstring selftest_text(const SelfTestState & st)
+{
+  switch (st.text) {
+    case StText::Starting: return tr(S_ST_STARTING);
+    case StText::Started:  return tr(S_ST_STARTED);
+    case StText::Aborted:  return tr(S_ST_ABORTED);
+    case StText::Done:     return fmt(tr(S_ST_DONE), utf8_to_w(st.result));
+    case StText::NotRun:   return tr(S_ST_NOT_RUN);
+    case StText::NoResult: return tr(S_ST_NO_RESULT);
+    case StText::NoAnswer: return tr(S_ST_NO_ANSWER);
+    default:               return L"";
+  }
+}
+
+static bool selftest_question(const std::wstring & dev, SelfTestSnap & s)
+{
+  std::string out;
+  unsigned code = 0;
+  if (!run_smartctl(L"-c -l selftest -j " + dev, out, code))
+    return false;
+  try { s = selftest_snap(json::parse(strip_to_json(out))); } catch (...) {}
+  return s.ok;
+}
 
 static Drive * find_drive(const std::string & dev)
 {
@@ -675,20 +713,25 @@ static void start_selftest(int kind) // 0 short, 1 long, 2 abort
     if (MessageBoxW(g_hwnd, q.c_str(), APP_NAME_W, MB_ICONQUESTION | MB_OKCANCEL) != IDOK)
       return;
   }
+  if (g_busy)                                  // a refresh may have begun while the question was open
+    return;
   std::string dev = d.dev_name;
   if (Drive * now = kind == 2 ? nullptr : find_drive(dev)) {
     now->selftest.starting = true;             // a sleeping hard disk needs some seconds to answer
-    now->selftest.status = tr(S_ST_STARTING);
+    now->selftest.text = StText::Starting;
     update_selftest_controls();
   }
+  const std::wstring where = dev_args(d);
   std::wstring args = (kind == 0 ? L"-t short " : kind == 1 ? L"-t long " : L"-X ") + dev_args(d);
   HWND hwnd = g_hwnd;
   std::wstring exe = g_smartctl;
   std::thread([=] {
     std::string out;
     unsigned code = 0;
+    auto r = new StResult{ dev, L"", false, kind == 2, {} };
+    if (kind != 2)
+      selftest_question(where, r->before);     // to see later if the drive has really done something
     bool ran = run_smartctl(args, out, code);
-    auto r = new StResult{ dev, L"", false, kind == 2 };
     r->ok = ran && !(code & 0x03) &&
             (kind == 2 ? (out.find("abort") != std::string::npos || out.find("Abort") != std::string::npos)
                        : (out.find("has begun") != std::string::npos));
@@ -710,10 +753,11 @@ static void poll_selftests()
 {
   if (g_poll_busy || !g_demo_dir.empty())
     return;
-  std::vector<std::pair<std::string, std::wstring>> todo;
+  struct Question { std::string dev; int id; std::wstring args; };
+  std::vector<Question> todo;
   for (auto & d : g_drives)
     if (d->selftest.running)
-      todo.push_back({ d->dev_name, dev_args(*d) });
+      todo.push_back({ d->dev_name, d->selftest.id, dev_args(*d) });
   if (todo.empty()) {
     KillTimer(g_hwnd, TIMER_POLL);
     return;
@@ -722,46 +766,12 @@ static void poll_selftests()
   HWND hwnd = g_hwnd;
   std::thread([=] {
     for (const auto & t : todo) {
-      std::string out;
-      unsigned code = 0;
-      auto r = new PollResult{ t.first, false, -1, false };
-      if (run_smartctl(L"-c -l selftest -j " + t.second, out, code)) {
-        try {
-          json j = json::parse(strip_to_json(out));
-          if (jget(j, { "nvme_self_test_log", "current_self_test_operation" })) {
-            r->answer = true;
-            r->running = jint(j, { "nvme_self_test_log", "current_self_test_operation", "value" }, 0) != 0;
-            r->percent = (int)jint(j, { "nvme_self_test_log", "current_self_test_completion_percent" }, -1);
-          }
-          else if (jget(j, { "ata_smart_data", "self_test", "status", "value" })) {
-            r->answer = true;
-            int64_t st = jint(j, { "ata_smart_data", "self_test", "status", "value" }, 0);
-            r->running = (st >> 4) == 0xf;
-            int64_t rem = jint(j, { "ata_smart_data", "self_test", "status", "remaining_percent" }, -1);
-            r->percent = rem >= 0 ? (int)(100 - rem) : -1;
-          }
-        }
-        catch (...) {}
-      }
+      auto r = new PollResult{ t.dev, t.id, {} };
+      selftest_question(t.args, r->now);
       PostMessageW(hwnd, WM_APP_POLL, 0, (LPARAM)r);
     }
     g_poll_busy = false;
   }).detach();
-}
-
-// What to say when a test is over. Some drives accept the command and do nothing
-static std::wstring selftest_outcome(const Drive & before, const Drive & now)
-{
-  const std::wstring res = utf8_to_w(selftest_result(now.j));
-  if (now.selftest_no_log) {
-    // The status alone does not tell "passed" from "never run"
-    const int64_t v = jint(now.j, { "ata_smart_data", "self_test", "status", "value" }, 0) >> 4;
-    if (!before.selftest.seen && v == 0)
-      return tr(S_ST_NOT_RUN);
-  }
-  else if (before.selftest.log_before == selftest_log(now.j))
-    return tr(before.selftest.seen ? S_ST_NO_RESULT : S_ST_NOT_RUN);
-  return res.empty() ? std::wstring(tr(S_ST_NO_RESULT)) : fmt(tr(S_ST_DONE), res);
 }
 
 static void reread_drive_async(const Drive & src)
@@ -840,7 +850,7 @@ static void fill_selftests(const Drive & d)
   if (!t) { t = jget(j, { "nvme_self_test_log", "table" }); nvme = true; }
   int n = 0;
   if (t && t->is_array()) {
-    // The drive reports the newest first. Oldest first here: a test keeps its number when others follow
+    // The drive reports the newest first. Oldest first here: a test keeps its number until the log is full
     for (auto it = t->rbegin(); it != t->rend(); ++it) {
       const json & e = *it;
       n++;
@@ -1018,25 +1028,25 @@ static void update_selftest_controls()
   const Drive * d = (g_sel >= 0 && g_sel < (int)g_drives.size()) ? g_drives[g_sel].get() : nullptr;
   bool sup = d && d->selftest_supported && d->read_ok;
   bool run = d && d->selftest.running;
-  sup = sup && !(d && d->selftest.starting);
+  sup = sup && !(d && (d->selftest.starting || d->selftest.rereading));
+  const bool on[3] = { sup && !run, sup && !run && (d->is_nvme() || d->selftest_long_min != -1), run };
   // A disabled button must not keep the keyboard
   HWND focus = GetFocus();
-  for (HWND b : g_st_btn)
-    if (b == focus)
+  for (int i = 0; i < 3; i++) {
+    if (!on[i] && g_st_btn[i] == focus)
       SetFocus(g_lv[1]);
-  EnableWindow(g_st_btn[0], sup && !run);
-  EnableWindow(g_st_btn[1], sup && !run && d && d->selftest_long_min != -1 && !d->is_nvme() ? TRUE : (sup && !run && d && d->is_nvme()));
-  EnableWindow(g_st_btn[2], run);
+    EnableWindow(g_st_btn[i], on[i]);
+  }
   std::wstring label;
   if (run)
     label = fmt(tr(S_ST_RUNNING), d->selftest.percent_done >= 0 ? fmt_int(d->selftest.percent_done) : L"?");
-  else if (d && !d->selftest.status.empty())
-    label = d->selftest.status;
+  else if (d && d->selftest.text != StText::None)
+    label = selftest_text(d->selftest);
   else if (d && !d->selftest_supported)
     label = tr(S_ST_NOT_SUPPORTED);
   SetWindowTextW(g_st_label, label.c_str());
   SendMessageW(g_st_progress, PBM_SETPOS, run && d->selftest.percent_done >= 0 ? d->selftest.percent_done : 0, 0);
-  ShowWindow(g_st_progress, (run && g_tab_sel == 1) ? SW_SHOW : SW_HIDE);
+  ShowWindow(g_st_progress, (run && g_st_bar && g_tab_sel == 1) ? SW_SHOW : SW_HIDE);
 }
 
 static void show_selection()
@@ -1146,7 +1156,9 @@ static void layout()
         move(g_st_btn[b], bx, cy + pad, bw, bh);
         bx += bw + S(6);
       }
-      const bool bar = g_sel >= 0 && g_sel < (int)g_drives.size() && g_drives[g_sel]->selftest.running;
+      // In a narrow window the text is more important than the bar, which is also in the summary
+      g_st_bar = cx + cw - bx > S(330);
+      const bool bar = g_st_bar && g_sel >= 0 && g_sel < (int)g_drives.size() && g_drives[g_sel]->selftest.running;
       move(g_st_label, bx + S(8), cy + pad + S(6), max(0, cx + cw - bx - S(16) - (bar ? S(120) : 0)), S(20));
       move(g_st_progress, cx + cw - S(120) - pad, cy + pad + S(7), S(120), S(16));
       move(g_lv[1], cx, cy + bh + 2 * pad, cw, max(0, ch - bh - 2 * pad));
@@ -2171,6 +2183,11 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
       // Remember the selected drive to select it again after a refresh
       std::string sel_dev = (g_sel >= 0 && g_sel < (int)g_drives.size()) ? g_drives[g_sel]->dev_name : "";
+      // The state of a self-test is newer than the data that has just been read
+      std::map<std::pair<std::string, std::wstring>, SelfTestState> tests;
+      for (auto & d : g_drives)
+        if (d->selftest.active())
+          tests[{ d->dev_name, d->serial }] = d->selftest;
       g_drives.clear();
       std::map<std::wstring, bool> serials;     // value: found on the second way (CSMI, NVMe miniport)
       for (auto & d : *list) {
@@ -2191,6 +2208,9 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
           if (!vi.empty())
             g_smartctl_version = utf8_to_w(vi + (date.empty() ? "" : " (" + date + (rev.empty() ? "" : ", " + rev) + ")"));
         }
+        auto st = tests.find({ d->dev_name, d->serial });
+        if (st != tests.end())
+          d->selftest = st->second;
         g_drives.push_back(std::move(d));
       }
       SendMessageW(g_list, WM_SETREDRAW, FALSE, 0);
@@ -2284,11 +2304,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         PostQuitMessage(ok ? 0 : 1);
         return 0;
       }
-      for (auto & d : g_drives)
-        if (d->selftest.running) {
-          SetTimer(hwnd, TIMER_POLL, 5000, nullptr);
-          break;
-        }
+      set_poll_timer();
       InvalidateRect(g_summary, nullptr, FALSE);
       if (g_pending_export >= 0) {
         ExportFormat f = (ExportFormat)g_pending_export;
@@ -2303,7 +2319,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         d->selftest.starting = false;
       if (!r->ok) {
         if (d && !r->abort)
-          d->selftest.status.clear();
+          d->selftest.text = StText::None;
         update_selftest_controls();
         MessageBoxW(hwnd, fmt(tr(S_ST_START_FAILED), r->msg).c_str(), APP_NAME_W, MB_ICONWARNING);
         return 0;
@@ -2311,19 +2327,21 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
       if (d) {
         if (r->abort) {
           d->selftest.running = false;
-          d->selftest.status = tr(S_ST_ABORTED);
+          d->selftest.rereading = true;
+          d->selftest.text = StText::Aborted;
           reread_drive_async(*d);
         }
         else {
+          const int id = d->selftest.id + 1;
+          d->selftest = SelfTestState();
+          d->selftest.id = id;
           d->selftest.running = true;
           d->selftest.percent_done = 0;
-          d->selftest.silent = 0;
-          d->selftest.seen = false;
-          d->selftest.log_before = selftest_log(d->j);
-          d->selftest.status = tr(S_ST_STARTED);
+          d->selftest.before = r->before;
+          d->selftest.text = StText::Started;
           SetTimer(hwnd, TIMER_POLL, 1000, nullptr);   // soon, to see if the drive really does something
         }
-        set_status(d->name() + L": " + d->selftest.status);
+        set_status(d->name() + L": " + selftest_text(d->selftest));
       }
       layout();
       update_selftest_controls();
@@ -2333,7 +2351,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     }
     case WM_TIMER:
       if (wp == TIMER_POLL) {
-        SetTimer(hwnd, TIMER_POLL, 5000, nullptr);
+        set_poll_timer();
         poll_selftests();
       }
       else if (wp == TIMER_ANIM) {
@@ -2349,19 +2367,12 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_APP_POLL: {
       std::unique_ptr<PollResult> r((PollResult *)lp);
       Drive * d = find_drive(r->dev);
-      if (!d)
+      // Not about a test that has been aborted or replaced by a new one meanwhile
+      if (!d || !d->selftest.running || d->selftest.id != r->id)
         return 0;
-      // A drive that is busy may miss a question. That does not mean that the test is over
-      if (!r->answer && d->selftest.running && ++d->selftest.silent < 6)
-        return 0;
-      d->selftest.silent = 0;
-      if (r->running) {
-        d->selftest.percent_done = r->percent;
-        d->selftest.seen = true;
-      }
-      else if (d->selftest.running) {
-        // Finished: read the drive again to show the result
-        d->selftest.running = false;
+      if (selftest_step(d->selftest, r->now)) {
+        // Over: read the drive again to show the log
+        d->selftest.rereading = true;
         reread_drive_async(*d);
         layout();                                 // the line with the progress is gone
       }
@@ -2373,22 +2384,25 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_APP_REREAD: {
       std::unique_ptr<Drive> nd((Drive *)lp);
       std::wstring not_run;                      // drive that did not run the test
-      for (size_t i = 0; i < g_drives.size(); i++) {
-        if (g_drives[i]->dev_name == nd->dev_name) {
-          std::wstring prev = g_drives[i]->selftest.status;
-          bool was_aborted = prev == tr(S_ST_ABORTED);
-          if (!nd->selftest.running)
-            nd->selftest.status = was_aborted ? prev : selftest_outcome(*g_drives[i], *nd);
-          else
-            nd->selftest.log_before = g_drives[i]->selftest.log_before;
-          if (!nd->selftest.running && nd->read_ok && !nd->selftest_no_log && nd->selftest.status == tr(S_ST_NOT_RUN))
-            not_run = nd->model + L" – " + g_drives[i]->name_letters();
-          g_drives[i] = std::move(nd);
-          set_status(g_drives[i]->name() + L": " + g_drives[i]->selftest.status);
-          if (g_drives[i]->selftest.running)
-            SetTimer(hwnd, TIMER_POLL, 5000, nullptr);
-          break;
-        }
+      for (auto & d : g_drives) {
+        if (d->dev_name != nd->dev_name)
+          continue;
+        SelfTestState st = d->selftest;
+        const bool over = st.rereading;
+        st.rereading = false;
+        if (!st.running && nd->selftest.running)
+          selftest_adopt(st, selftest_snap(nd->j));
+        nd->selftest = st;
+        // Without an answer the old data is better than nothing
+        if (nd->read_ok)
+          d = std::move(nd);
+        else
+          d->selftest = st;
+        set_status(d->name() + L": " + selftest_text(st));
+        set_poll_timer();
+        if (over && st.text == StText::NotRun && !d->selftest_no_log)
+          not_run = d->model + L" – " + d->name_letters();
+        break;
       }
       layout();
       show_selection();

@@ -11,7 +11,7 @@ mkdir -p "$OUT"
 $WINDRES -O coff -Isrc src/DriveToolbox.rc -o "$OUT/res.o"
 $CXX -std=c++17 -O2 -Wall -Wextra -Wno-missing-field-initializers -municode -mwindows \
   -DUNICODE -D_UNICODE -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 -Isrc/third_party \
-  src/main.cpp src/drive.cpp src/lang.cpp src/util.cpp src/export.cpp src/drivedb.cpp src/shell.cpp "$OUT/res.o" \
+  src/main.cpp src/drive.cpp src/lang.cpp src/util.cpp src/export.cpp src/drivedb.cpp src/shell.cpp src/selftest.cpp "$OUT/res.o" \
   -o "$OUT/DriveToolbox.exe" -static -s \
   -lwinhttp -lbcrypt -lcomctl32 -lgdiplus -lcomdlg32 -lshlwapi -lole32 -loleaut32 -luuid -luxtheme -lshell32 -ladvapi32 -lgdi32 -luser32
 rm -f "$OUT/res.o"
