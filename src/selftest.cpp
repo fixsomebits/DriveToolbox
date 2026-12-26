@@ -5,6 +5,7 @@
 // State of a self-test and what to conclude from the answers of the drive.
 
 #include "selftest.h"
+#include <algorithm>
 #include "drive.h"
 
 SelfTestSnap selftest_snap(const json & j)
@@ -33,7 +34,7 @@ SelfTestSnap selftest_snap(const json & j)
   }
   if (t && t->is_array() && !t->empty()) {
     s.log = t->dump(-1, ' ', false, json::error_handler_t::replace);
-    s.full = t->size() >= max;
+    s.full = t->size() >= max && std::all_of(t->begin(), t->end(), [&](const json & e) { return e == (*t)[0]; });
     s.result = jstr((*t)[0], { "self_test_result", "string" });
     if (s.result.empty())
       s.result = jstr((*t)[0], { "status", "string" });
@@ -46,12 +47,12 @@ static StText outcome(const SelfTestState & st, const SelfTestSnap & now)
   if (!now.has_log)
     // Without a log only the status is left. It does not tell "passed" from "never run"
     return st.seen || (st.before.ok && now.status != st.before.status) ? StText::Done : StText::NotRun;
-  if (!st.before.ok)
+  if (!st.before.ok || !st.before.has_log)
     return st.seen ? StText::Done : StText::NoResult;
   if (now.log != st.before.log)
     return StText::Done;
   if (st.seen)
-    return now.full ? StText::Done : StText::NoResult;   // full of equal entries: a new one makes no difference
+    return now.full ? StText::Done : StText::NoResult;
   return StText::NotRun;
 }
 
@@ -68,6 +69,8 @@ bool selftest_step(SelfTestState & st, const SelfTestSnap & now)
   st.silent = 0;
   if (now.running) {
     st.seen = true;
+    if (!st.before.ok)
+      st.before = now;                          // no entry yet as long as the test is running
     st.percent_done = now.percent;
     return false;
   }
@@ -91,5 +94,5 @@ void selftest_adopt(SelfTestState & st, const SelfTestSnap & now)
   st.running = st.seen = true;
   st.percent_done = now.percent;
   st.text = StText::Started;
-  st.before = now;
+  // st.before comes from the first poll: this data may be from another question with a longer log
 }

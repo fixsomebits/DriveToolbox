@@ -16,7 +16,7 @@ struct SelfTestSnap {
   bool running = false;
   int  percent = -1;        // done, -1: unknown
   bool has_log = false;
-  bool full = false;        // the oldest entry is lost with every new one
+  bool full = false;        // full of equal entries: a new one makes no difference
   int64_t status = -1;      // ATA: self-test execution status
   std::string log;          // table of the log as text
   std::string result;       // of the last test

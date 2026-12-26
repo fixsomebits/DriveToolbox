@@ -1159,6 +1159,7 @@ static void layout()
       // In a narrow window the text is more important than the bar, which is also in the summary
       g_st_bar = cx + cw - bx > S(330);
       const bool bar = g_st_bar && g_sel >= 0 && g_sel < (int)g_drives.size() && g_drives[g_sel]->selftest.running;
+      ShowWindow(g_st_progress, bar && g_tab_sel == 1 ? SW_SHOW : SW_HIDE);
       move(g_st_label, bx + S(8), cy + pad + S(6), max(0, cx + cw - bx - S(16) - (bar ? S(120) : 0)), S(20));
       move(g_st_progress, cx + cw - S(120) - pad, cy + pad + S(7), S(120), S(16));
       move(g_lv[1], cx, cy + bh + 2 * pad, cw, max(0, ch - bh - 2 * pad));
@@ -2209,6 +2210,8 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             g_smartctl_version = utf8_to_w(vi + (date.empty() ? "" : " (" + date + (rev.empty() ? "" : ", " + rev) + ")"));
         }
         auto st = tests.find({ d->dev_name, d->serial });
+        if (st == tests.end() && d->serial.empty())       // no answer this time
+          st = std::find_if(tests.begin(), tests.end(), [&](const auto & t) { return t.first.first == d->dev_name; });
         if (st != tests.end())
           d->selftest = st->second;
         g_drives.push_back(std::move(d));
