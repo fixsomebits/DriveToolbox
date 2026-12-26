@@ -49,6 +49,8 @@ struct Drive {
   int      spare = -1, spare_threshold = -1;    // percent
   int      rotation_rate = -1;                  // 0 = SSD
   bool     is_usb = false;
+  int      bus = -1;                            // STORAGE_BUS_TYPE reported by Windows, -1 = unknown
+  bool     no_medium = false;                   // empty card reader slot
   bool     selftest_supported = false;
   int      selftest_short_min = -1, selftest_long_min = -1;
 
@@ -80,6 +82,9 @@ std::vector<AttrRow> attr_rows(const Drive & d);
 
 std::wstring utf8_to_w(const std::string & s);
 std::string  w_to_utf8(const std::wstring & s);
+
+// Number of events of an ATA attribute (sectors, errors), -1 if this attribute does not count them
+int64_t attr_count(const json & attr);
 
 // JSON helpers (no exceptions for missing keys)
 const json * jget(const json & j, std::initializer_list<const char *> path);

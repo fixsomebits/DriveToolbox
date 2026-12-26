@@ -10,6 +10,8 @@
 //           reading the drives (for screenshots and tests)
 //   --export: read all drives, save them to <file> (format by extension:
 //           .html, .txt, .json, .csv) and exit; exit code 0 = success
+//   --update-drivedb: update the drive database of smartctl and exit;
+//           exit code 0 = up to date now
 
 #ifndef UNICODE
 #define UNICODE
@@ -24,6 +26,7 @@
 #include <commdlg.h>
 #include <shellapi.h>
 #include <uxtheme.h>
+#include <winioctl.h>
 #include <algorithm>
 using std::min;
 using std::max;
@@ -32,11 +35,12 @@ using std::max;
 #include <cmath>
 #include <memory>
 #include <thread>
-#include <set>
+#include <map>
 #include <fstream>
 #include <sstream>
 
 #include "drive.h"
+#include "drivedb.h"
 #include "export.h"
 #include "lang.h"
 #include "util.h"
@@ -51,6 +55,7 @@ enum {
   IDC_LIST = 110, IDC_SUMMARY, IDC_TAB, IDC_LV_ATTR, IDC_LV_SELF, IDC_LV_ERR, IDC_LV_DET, IDC_RAW,
   IDC_ST_SHORT = 120, IDC_ST_LONG, IDC_ST_ABORT, IDC_ST_PROGRESS, IDC_ST_LABEL,
   IDM_SAVE_HTML = 201, IDM_SAVE_TEXT, IDM_SAVE_JSON, IDM_SAVE_CSV,
+  IDM_DB_UPDATE = 210, IDM_ABOUT,
   IDM_LANG_AUTO = 300, IDM_LANG_FIRST = 301,
 };
 
@@ -58,10 +63,11 @@ enum {
   WM_APP_PROGRESS = WM_APP + 1, // wParam: generation, lParam: Progress*
   WM_APP_PHASE1,               // wParam: generation, lParam: DriveList* (all drives, without text output)
   WM_APP_TEXT,                 // wParam: generation, lParam: TextResult* (smartctl -x text of one drive)
-  WM_APP_READDONE,             // wParam: generation
+  WM_APP_READDONE,             // wParam: generation, lParam: 1 = the search for drives failed
   WM_APP_STRESULT,             // lParam: StResult*
   WM_APP_POLL,                 // lParam: PollResult*
   WM_APP_REREAD,               // lParam: Drive* (re-read drive)
+  WM_APP_DBDONE,               // wParam: DbUpdate, lParam: std::wstring* (detail)
 };
 
 const UINT_PTR TIMER_POLL = 1;
@@ -133,8 +139,10 @@ static std::atomic<bool> g_poll_busy{ false };
 static int  g_generation = 0;
 static std::wstring g_status;
 static std::wstring g_smartctl;
+static std::wstring g_db_arg;      // "-B drivedb.h " if smartctl would not find the file by itself
 static std::wstring g_demo_dir;
 static int g_demo_select = 0, g_demo_tab = 0;
+static int g_demo_dpi = 0;         // --demo-dpi: for screenshots that are scaled down afterwards
 static std::wstring g_export_file; // --export: save and exit
 static int g_demo_delay = 0;       // --demo-delay: ms per drive (to test the start dialog)
 static HWND g_splash;              // start dialog, until the drives have been read
@@ -360,11 +368,61 @@ static std::wstring dev_args(const Drive & d)
   return a;
 }
 
+// All calls of smartctl. The working directory is its own folder
+static bool run_smartctl(const std::wstring & args, std::string & out, unsigned & code)
+{
+  return run_process(g_smartctl, g_db_arg + args, out, code, 120000, g_smartctl.substr(0, g_smartctl.find_last_of(L'\\')));
+}
+
+// smartctl looks for drivedb.h with the ANSI functions of Windows and does not find it in a folder
+// with other characters, so it needs help there
+static void find_db_arg()
+{
+  const std::wstring db = drivedb_file(g_smartctl);
+  BOOL lost = FALSE;
+  // The code page of the system: DriveToolbox itself has UTF-8 in its manifest, smartctl does not
+  DWORD cp = 0;
+  GetLocaleInfoW(LOCALE_SYSTEM_DEFAULT, LOCALE_IDEFAULTANSICODEPAGE | LOCALE_RETURN_NUMBER, (LPWSTR)&cp, sizeof(cp) / sizeof(WCHAR));
+  if (cp && cp != CP_UTF8)
+    WideCharToMultiByte(cp, WC_NO_BEST_FIT_CHARS, db.c_str(), -1, nullptr, 0, nullptr, &lost);
+  g_db_arg = lost && GetFileAttributesW(db.c_str()) != INVALID_FILE_ATTRIBUTES ? L"-B drivedb.h " : L"";
+}
+
+// How the drive is connected (STORAGE_BUS_TYPE), -1 if unknown. dev: /dev/sda, /dev/pd0
+static int query_bus(const std::string & dev)
+{
+  int n = -1;
+  if (!dev.compare(0, 7, "/dev/sd") && dev.size() >= 8 && dev.size() <= 9) {
+    n = 0;
+    for (size_t i = 7; i < dev.size(); i++) {
+      if (dev[i] < 'a' || dev[i] > 'z')
+        return -1;
+      n = n * 26 + (dev[i] - 'a' + 1);
+    }
+    n--;
+  }
+  else if (!dev.compare(0, 7, "/dev/pd") && dev.size() >= 8 && dev.size() <= 10 && dev.find_first_not_of("0123456789", 7) == std::string::npos)
+    n = atoi(dev.c_str() + 7);
+  if (n < 0)
+    return -1;
+  HANDLE h = CreateFileW((L"\\\\.\\PhysicalDrive" + std::to_wstring(n)).c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+  if (h == INVALID_HANDLE_VALUE)
+    return -1;
+  STORAGE_PROPERTY_QUERY q = {};
+  q.PropertyId = StorageDeviceProperty;
+  q.QueryType = PropertyStandardQuery;
+  alignas(STORAGE_DEVICE_DESCRIPTOR) BYTE buf[4096] = {};
+  DWORD got = 0;
+  BOOL ok = DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, &q, sizeof(q), buf, sizeof(buf), &got, nullptr);
+  CloseHandle(h);
+  return ok && got >= offsetof(STORAGE_DEVICE_DESCRIPTOR, BusType) + sizeof(STORAGE_BUS_TYPE) ? (int)((STORAGE_DEVICE_DESCRIPTOR *)buf)->BusType : -1;
+}
+
 static void read_drive_json(Drive & d)
 {
   std::string out;
   unsigned code = 0;
-  if (run_process(g_smartctl, L"-x -j " + dev_args(d), out, code)) {
+  if (run_smartctl(L"-x -j " + dev_args(d), out, code)) {
     try {
       d.j = json::parse(strip_to_json(out));
     }
@@ -373,14 +431,18 @@ static void read_drive_json(Drive & d)
     }
     d.exit_status = (int)code;
   }
+  d.bus = query_bus(d.dev_name);
   analyze_drive(d);
+  // An empty slot of a card reader and a dead drive look alike here, only the text output tells
+  if (d.protocol == "SCSI" && !d.capacity_bytes && run_smartctl(L"-i " + dev_args(d), out, code))
+    d.no_medium = out.find("NO MEDIUM") != std::string::npos;
 }
 
 static std::string read_drive_text(const Drive & d)
 {
   std::string txt;
   unsigned code = 0;
-  run_process(g_smartctl, L"-x " + dev_args(d), txt, code);
+  run_smartctl(L"-x " + dev_args(d), txt, code);
   return txt;
 }
 
@@ -392,8 +454,9 @@ static void read_drive(Drive & d)
 
 static bool is_card_reader_slot(const Drive & d)
 {
-  // Empty card reader slots and similar: SCSI devices without medium
-  return d.protocol == "SCSI" && (!d.read_ok || !d.capacity_bytes);
+  // Empty card reader slots and similar: SCSI devices without medium. A drive that cannot be
+  // read is not one of them and must stay visible
+  return d.protocol == "SCSI" && !d.capacity_bytes && (d.no_medium || d.read_ok);
 }
 
 typedef std::vector<std::unique_ptr<Drive>> DriveList;
@@ -415,7 +478,7 @@ static void parallel_for(int n, F job)
   for (int t = 0; t < nt; t++)
     th.emplace_back([&] {
       for (int i; (i = next++) < n; )
-        job(i);
+        try { job(i); } catch (...) {}          // one strange drive must not take the others with it
     });
   for (auto & t : th)
     t.join();
@@ -436,6 +499,7 @@ static void worker_refresh(HWND hwnd, int gen)
 {
   std::vector<Drive> list;
   std::vector<std::wstring> demo_files;
+  bool failed = false;
   post_progress(hwnd, gen, 0, 0, 1, L"");
 
   if (!g_demo_dir.empty()) {
@@ -452,9 +516,11 @@ static void worker_refresh(HWND hwnd, int gen)
     std::string out;
     unsigned code = 0;
     json scan;
-    if (run_process(g_smartctl, L"--scan-open -j", out, code)) {
+    find_db_arg();
+    if (run_smartctl(L"--scan-open -j", out, code)) {
       try { scan = json::parse(strip_to_json(out)); } catch (...) {}
     }
+    failed = !scan.is_object();
     if (const json * devs = jget(scan, { "devices" })) {
       if (devs->is_array()) {
         for (const auto & e : *devs) {
@@ -520,7 +586,7 @@ static void worker_refresh(HWND hwnd, int gen)
     PostMessageW(hwnd, WM_APP_TEXT, gen, (LPARAM)r);
     post_progress(hwnd, gen, ++done2, m, 2, L"");
   });
-  PostMessageW(hwnd, WM_APP_READDONE, gen, 0);
+  PostMessageW(hwnd, WM_APP_READDONE, gen, failed);
 }
 
 // ---------------------------------------------------------------------------
@@ -541,11 +607,12 @@ static void start_selftest(int kind) // 0 short, 1 long, 2 abort
 {
   if (g_sel < 0 || g_sel >= (int)g_drives.size())
     return;
-  Drive & d = *g_drives[g_sel];
-  if (!g_demo_dir.empty()) {
-    MessageBoxW(g_hwnd, tr(S_DEMO_NO_ACTION), APP_NAME_W, MB_ICONINFORMATION);
+  if (!g_demo_dir.empty() || g_busy) {
+    MessageBoxW(g_hwnd, tr(g_busy ? S_BUSY : S_DEMO_NO_ACTION), APP_NAME_W, MB_ICONINFORMATION);
     return;
   }
+  // A copy: while a message box is open, the drives may be read again and the original is gone
+  const Drive d = *g_drives[g_sel];
   if (kind == 2) {
     if (!d.selftest.running) {
       MessageBoxW(g_hwnd, tr(S_ST_NO_RUNNING), APP_NAME_W, MB_ICONINFORMATION);
@@ -558,11 +625,10 @@ static void start_selftest(int kind) // 0 short, 1 long, 2 abort
       return;
     }
     int minutes = (kind == 0) ? d.selftest_short_min : d.selftest_long_min;
-    std::wstring name = kind == 0 ? tr(S_ST_SHORT) : tr(S_ST_LONG);
     std::wstring tm = minutes > 0 ? fmt(tr(S_ST_CONFIRM_TIME), fmt_int(minutes)) : L"";
-    std::wstring q = fmt(tr(S_ST_CONFIRM), d.model + L" (" + utf8_to_w(d.dev_name) + L")", tm);
-    // Use the menu text without "start" as test name in the title
-    if (MessageBoxW(g_hwnd, q.c_str(), name.c_str(), MB_ICONQUESTION | MB_OKCANCEL) != IDOK)
+    std::wstring q = std::wstring(tr(kind == 0 ? S_ST_ASK_SHORT : S_ST_ASK_LONG)) + L"\n\n" + d.model + L" (" + utf8_to_w(d.dev_name) + L")\n" +
+                     tm + (tm.empty() ? L"\n" : L"\n\n") + tr(S_ST_CONFIRM);
+    if (MessageBoxW(g_hwnd, q.c_str(), APP_NAME_W, MB_ICONQUESTION | MB_OKCANCEL) != IDOK)
       return;
   }
   std::string dev = d.dev_name;
@@ -572,7 +638,7 @@ static void start_selftest(int kind) // 0 short, 1 long, 2 abort
   std::thread([=] {
     std::string out;
     unsigned code = 0;
-    bool ran = run_process(exe, args, out, code);
+    bool ran = run_smartctl(args, out, code);
     auto r = new StResult{ dev, L"", false, kind == 2 };
     r->ok = ran && !(code & 0x03) &&
             (kind == 2 ? (out.find("abort") != std::string::npos || out.find("Abort") != std::string::npos)
@@ -605,13 +671,12 @@ static void poll_selftests()
   }
   g_poll_busy = true;
   HWND hwnd = g_hwnd;
-  std::wstring exe = g_smartctl;
   std::thread([=] {
     for (const auto & t : todo) {
       std::string out;
       unsigned code = 0;
       auto r = new PollResult{ t.first, false, -1 };
-      if (run_process(exe, L"-c -l selftest -j " + t.second, out, code)) {
+      if (run_smartctl(L"-c -l selftest -j " + t.second, out, code)) {
         try {
           json j = json::parse(strip_to_json(out));
           if (jget(j, { "nvme_self_test_log" })) {
@@ -641,7 +706,7 @@ static void reread_drive_async(const Drive & src)
   copy->protocol = src.protocol;
   HWND hwnd = g_hwnd;
   std::thread([=] {
-    read_drive(*copy);
+    try { read_drive(*copy); } catch (...) {}
     PostMessageW(hwnd, WM_APP_REREAD, 0, (LPARAM)copy);
   }).detach();
 }
@@ -853,7 +918,7 @@ static void fill_details(const Drive & d)
   if (vi.empty()) {
     const json * v = jget(j, { "smartctl", "version" });
     if (v && v->is_array() && v->size() >= 2)
-      vi = std::to_string((*v)[0].get<int>()) + "." + std::to_string((*v)[1].get<int>());
+      vi = (*v)[0].dump() + "." + (*v)[1].dump();
   }
   std::string rev = jstr(j, { "smartctl", "git_revision", "date" });
   add(tr(S_D_SMARTCTL_VER), w(vi + (rev.empty() ? "" : " (" + rev + ")")));
@@ -943,7 +1008,7 @@ static void layout()
     wchar_t t[128];
     GetWindowTextW(g_btn[i], t, 128);
     SIZE sz = text_size(hdc, t, g_font_bold);
-    int bw = sz.cx + S(28) + ((i == 1 || i == 2) ? S(16) : 0);
+    int bw = sz.cx + S(28) + (i > 0 ? S(16) : 0);
     x -= bw;
     MoveWindow(g_btn[i], x, (hh - S(36)) / 2, bw, S(36), TRUE);
     x -= S(6);
@@ -982,6 +1047,7 @@ static void layout()
       MoveWindow(g_lv[i], cx, cy, cw, ch, TRUE);
   }
   MoveWindow(g_raw, cx, cy, cw, ch, TRUE);
+  InvalidateRect(g_tab, nullptr, TRUE);      // the buttons may have moved and left traces
   InvalidateRect(g_hwnd, nullptr, FALSE);
 }
 
@@ -1017,8 +1083,11 @@ static void apply_texts()
   SetWindowTextW(g_st_btn[1], tr(S_ST_LONG));
   SetWindowTextW(g_st_btn[2], tr(S_ST_ABORT));
   // Re-evaluate findings in the new language
-  for (auto & d : g_drives)
+  for (auto & d : g_drives) {
+    const SelfTestState st = d->selftest;       // newer than the data
     analyze_drive(*d);
+    d->selftest = st;
+  }
   layout();
   show_selection();
   InvalidateRect(g_list, nullptr, TRUE);
@@ -1033,16 +1102,14 @@ static void set_status(const std::wstring & s)
   InvalidateRect(g_hwnd, &rc, FALSE);
 }
 
+static std::wstring g_read_time;   // when the drives were read
+
 static void status_found()
 {
   if (g_drives.empty())
     set_status(tr(S_STAT_NONE));
   else {
-    SYSTEMTIME t;
-    GetLocalTime(&t);
-    wchar_t tm[16];
-    swprintf(tm, 16, L"%02u:%02u", t.wHour, t.wMinute);
-    std::wstring s = fmt(tr(S_STAT_FOUND), fmt_int((int64_t)g_drives.size()), tm);
+    std::wstring s = fmt(tr(S_STAT_FOUND), fmt_int((int64_t)g_drives.size()), g_read_time);
     if (!g_demo_dir.empty())
       s = fmt(tr(S_STAT_DEMO), g_demo_dir) + L" – " + s;
     set_status(s);
@@ -1058,7 +1125,9 @@ static void refresh()
     return;
   if (g_demo_dir.empty() && GetFileAttributesW(g_smartctl.c_str()) == INVALID_FILE_ATTRIBUTES) {
     set_status(fmt(tr(S_STAT_NOSMARTCTL), g_smartctl));
-    if (g_splash)
+    if (!g_export_file.empty())
+      PostQuitMessage(1);
+    else if (g_splash)
       PostMessageW(g_hwnd, WM_APP_PHASE1, g_generation, (LPARAM)new DriveList());
     return;
   }
@@ -1108,10 +1177,53 @@ static void do_export(ExportFormat f)
   if (export_drives(f, file, list, err)) {
     set_status(fmt(tr(S_EXPORT_OK), file));
     if (f == ExportFormat::Html)
-      ShellExecuteW(g_hwnd, L"open", file, nullptr, nullptr, SW_SHOWNORMAL);
+      open_for_user(g_hwnd, file);
   }
   else
     MessageBoxW(g_hwnd, fmt(tr(S_EXPORT_FAIL), err).c_str(), APP_NAME_W, MB_ICONERROR);
+}
+
+// Update the drive database of smartctl. Nothing goes over the network without this question
+static void ask_db_update()
+{
+  if (!g_demo_dir.empty() || g_busy) {
+    MessageBoxW(g_hwnd, tr(g_busy ? S_BUSY : S_DEMO_NO_ACTION), APP_NAME_W, MB_ICONINFORMATION);
+    return;
+  }
+  std::wstring v = drivedb_version(drivedb_file(g_smartctl));
+  if (MessageBoxW(g_hwnd, fmt(tr(S_DB_ASK), v.empty() ? tr(S_NA) : v).c_str(), APP_NAME_W, MB_ICONQUESTION | MB_YESNO) != IDYES || g_busy)
+    return;
+  g_busy = true;                    // no smartctl may read the database while it is replaced
+  g_prog_done = g_prog_total = 0;
+  EnableWindow(g_btn[0], FALSE);
+  SetTimer(g_hwnd, TIMER_ANIM, 40, nullptr);
+  set_status(tr(S_DB_RUNNING));
+  HWND hwnd = g_hwnd;
+  std::wstring exe = g_smartctl;
+  std::thread([=] {
+    auto detail = new std::wstring;
+    DbUpdate r = update_drivedb(exe, *detail);
+    PostMessageW(hwnd, WM_APP_DBDONE, (WPARAM)r, (LPARAM)detail);
+  }).detach();
+}
+
+static void db_update_done(DbUpdate r, const std::wstring & detail)
+{
+  g_busy = false;
+  KillTimer(g_hwnd, TIMER_ANIM);
+  EnableWindow(g_btn[0], TRUE);
+  status_found();
+  const StrId t = r == DbUpdate::Updated ? S_DB_UPDATED : r == DbUpdate::Current ? S_DB_CURRENT : r == DbUpdate::Download ? S_DB_E_DOWNLOAD :
+                  r == DbUpdate::Signature ? S_DB_E_SIGNATURE : r == DbUpdate::Rejected ? S_DB_E_REJECTED : S_DB_E_WRITE;
+  const bool good = r == DbUpdate::Updated || r == DbUpdate::Current;
+  MessageBoxW(g_hwnd, fmt(tr(t), detail).c_str(), APP_NAME_W, good ? MB_ICONINFORMATION : MB_ICONWARNING);
+  if (r == DbUpdate::Updated)
+    refresh();                      // also saves what is still waiting to be saved
+  else if (g_pending_export >= 0) {
+    int f = g_pending_export;
+    g_pending_export = -1;
+    do_export((ExportFormat)f);
+  }
 }
 
 static void popup_menu(int btn)
@@ -1132,6 +1244,11 @@ static void popup_menu(int btn)
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     for (int i = 0; i < L_COUNT; i++)
       AppendMenuW(m, MF_STRING | (setting == i ? MF_CHECKED : 0), IDM_LANG_FIRST + i, lang_name(i));
+  }
+  else if (btn == 3) {
+    AppendMenuW(m, MF_STRING | (g_busy ? MF_GRAYED : 0), IDM_DB_UPDATE, tr(S_DB_MENU));
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(m, MF_STRING, IDM_ABOUT, (std::wstring(tr(S_ABOUT)) + L"…").c_str());
   }
   RECT r;
   GetWindowRect(g_btn[btn], &r);
@@ -1157,6 +1274,8 @@ static INT_PTR CALLBACK about_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
       SetDlgItemTextW(dlg, IDC_AB_USES, tr(S_AB_USES));
       SetDlgItemTextW(dlg, IDC_AB_SMLINK, L"<a href=\"https://www.smartmontools.org\">https://www.smartmontools.org</a>");
       SetDlgItemTextW(dlg, IDC_AB_SMVER, fmt(tr(S_AB_SMARTCTL), g_smartctl_version.empty() ? tr(S_NA) : g_smartctl_version).c_str());
+      std::wstring dbv = drivedb_version(drivedb_file(g_smartctl));
+      SetDlgItemTextW(dlg, IDC_AB_DBVER, fmt(tr(S_AB_DB), dbv.empty() ? tr(S_NA) : dbv).c_str());
       SetDlgItemTextW(dlg, IDC_AB_LICENSE, tr(S_AB_LICENSE));
       HFONT f = make_font(130, FW_SEMIBOLD);
       SendDlgItemMessageW(dlg, IDC_AB_NAME, WM_SETFONT, (WPARAM)f, TRUE);
@@ -1167,7 +1286,7 @@ static INT_PTR CALLBACK about_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
       NMHDR * n = (NMHDR *)lp;
       if ((n->idFrom == IDC_AB_LINK || n->idFrom == IDC_AB_SMLINK) && (n->code == NM_CLICK || n->code == NM_RETURN)) {
         PNMLINK l = (PNMLINK)lp;
-        ShellExecuteW(dlg, L"open", l->item.szUrl, nullptr, nullptr, SW_SHOWNORMAL);
+        open_for_user(dlg, l->item.szUrl);
         return TRUE;
       }
       break;
@@ -1256,7 +1375,7 @@ static void draw_header_button(const DRAWITEMSTRUCT * di)
   wchar_t t[128];
   GetWindowTextW(di->hwndItem, t, 128);
   COLORREF fg = disabled ? RGB(0x94, 0xA3, 0xB8) : RGB(255, 255, 255);
-  bool drop = idx == 1 || idx == 2;
+  bool drop = idx > 0;
   RECT tr_ = r;
   if (drop)
     tr_.right -= S(16);
@@ -1737,7 +1856,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
   switch (msg) {
     case WM_CREATE: {
       g_hwnd = hwnd;
-      g_dpi = GetDpiForWindow(hwnd);
+      g_dpi = g_demo_dpi > 0 ? g_demo_dpi : (int)GetDpiForWindow(hwnd);
       create_fonts();
       g_br_bg = CreateSolidBrush(C_BG);
       g_br_panel = CreateSolidBrush(C_PANEL);
@@ -1892,7 +2011,9 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case IDC_BTN_REFRESH: refresh(); break;
         case IDC_BTN_SAVE: popup_menu(1); break;
         case IDC_BTN_LANG: popup_menu(2); break;
-        case IDC_BTN_ABOUT: DialogBoxParamW(g_inst, MAKEINTRESOURCEW(IDD_ABOUT), hwnd, about_proc, 0); break;
+        case IDC_BTN_ABOUT: popup_menu(3); break;
+        case IDM_DB_UPDATE: ask_db_update(); break;
+        case IDM_ABOUT: DialogBoxParamW(g_inst, MAKEINTRESOURCEW(IDD_ABOUT), hwnd, about_proc, 0); break;
         case IDM_SAVE_HTML: do_export(ExportFormat::Html); break;
         case IDM_SAVE_TEXT: do_export(ExportFormat::Text); break;
         case IDM_SAVE_JSON: do_export(ExportFormat::Json); break;
@@ -1937,13 +2058,18 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
       // Remember the selected drive to select it again after a refresh
       std::string sel_dev = (g_sel >= 0 && g_sel < (int)g_drives.size()) ? g_drives[g_sel]->dev_name : "";
       g_drives.clear();
-      std::set<std::wstring> serials;
+      std::map<std::wstring, bool> serials;     // value: found on the second way (CSMI, NVMe miniport)
       for (auto & d : *list) {
         if (!d || (g_demo_dir.empty() && is_card_reader_slot(*d)) || is_optical_drive(*d))
           continue;
-        // The same drive may be reported twice (e.g. /dev/sda and /dev/csmi0,0)
-        if (!d->serial.empty() && !serials.insert(d->serial + L"|" + d->model).second)
-          continue;
+        // The same drive may be reported twice: /dev/sda and /dev/csmi0,0 or /dev/nvme0. In all other cases these are two
+        // drives, even with the same serial number: some USB adapters have the same one for everybody
+        if (!d->serial.empty()) {
+          const bool csmi = d->dev_name.find("csmi") != std::string::npos || d->dev_name.find("nvme") != std::string::npos;
+          auto r = serials.insert({ d->serial + L"|" + d->model, csmi });
+          if (!r.second && csmi != r.first->second)
+            continue;
+        }
         if (g_smartctl_version.empty()) {
           std::string vi = jstr(d->j, { "smartctl", "version_info" });
           std::string rev = jstr(d->j, { "smartctl", "git_revision", "commit" });
@@ -2014,9 +2140,22 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
       g_busy = false;
       KillTimer(hwnd, TIMER_ANIM);
       EnableWindow(g_btn[0], TRUE);
+      {
+        SYSTEMTIME t;
+        GetLocalTime(&t);
+        wchar_t tm[16];
+        swprintf(tm, 16, L"%02u:%02u", t.wHour, t.wMinute);
+        g_read_time = tm;
+      }
       status_found();
+      if (lp)
+        set_status(tr(S_STAT_SCANFAIL));
       if (g_sel >= 0 && g_sel < (int)g_drives.size())
         fill_raw(*g_drives[g_sel]);
+      if (!g_export_file.empty() && lp) {
+        PostQuitMessage(1);
+        return 0;
+      }
       if (!g_export_file.empty()) {
         // Command line export: format by file extension, then exit
         std::wstring f = g_export_file, ext = f.substr(f.find_last_of(L'.') + 1);
@@ -2130,12 +2269,17 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
       InvalidateRect(g_list, nullptr, FALSE);
       return 0;
     }
+    case WM_APP_DBDONE: {
+      std::unique_ptr<std::wstring> detail((std::wstring *)lp);
+      db_update_done((DbUpdate)wp, *detail);
+      return 0;
+    }
     case WM_CLOSE:
       save_placement();
       DestroyWindow(hwnd);
       return 0;
     case WM_DESTROY:
-      PostQuitMessage(0);
+      PostQuitMessage(g_export_file.empty() ? 0 : 1);   // closed before anything was saved
       return 0;
   }
   return DefWindowProcW(hwnd, msg, wp, lp);
@@ -2147,14 +2291,19 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int show)
 {
   g_inst = inst;
   int argc = 0;
+  bool db_update = false;
   LPWSTR * argv = CommandLineToArgvW(GetCommandLineW(), &argc);
   for (int i = 1; i < argc; i++) {
     if (!wcscmp(argv[i], L"--demo") && i + 1 < argc)
       g_demo_dir = argv[++i];
     else if (!wcscmp(argv[i], L"--export") && i + 1 < argc)
       g_export_file = argv[++i];
+    else if (!wcscmp(argv[i], L"--update-drivedb"))
+      db_update = true;
     else if (!wcscmp(argv[i], L"--demo-delay") && i + 1 < argc)
       g_demo_delay = _wtoi(argv[++i]);
+    else if (!wcscmp(argv[i], L"--demo-dpi") && i + 1 < argc)
+      g_demo_dpi = _wtoi(argv[++i]);
     else if (!wcscmp(argv[i], L"--select") && i + 1 < argc)
       g_demo_select = _wtoi(argv[++i]);
     else if (!wcscmp(argv[i], L"--tab") && i + 1 < argc)
@@ -2167,6 +2316,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int show)
   if (GetFileAttributesW(g_smartctl.c_str()) == INVALID_FILE_ATTRIBUTES &&
       GetFileAttributesW((dir + L"\\smartctl.exe").c_str()) != INVALID_FILE_ATTRIBUTES)
     g_smartctl = dir + L"\\smartctl.exe";
+
+  if (db_update) {
+    std::wstring detail;
+    DbUpdate r = update_drivedb(g_smartctl, detail);
+    return r == DbUpdate::Updated || r == DbUpdate::Current ? 0 : 1;
+  }
 
   load_settings();
 
@@ -2193,7 +2348,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int show)
                                  GetSystemMetrics(SM_CYSMICON), 0);
   RegisterClassExW(&wc);
 
-  UINT dpi = GetDpiForSystem();
+  UINT dpi = g_demo_dpi > 0 ? g_demo_dpi : GetDpiForSystem();
   HWND hwnd = CreateWindowExW(0, L"DriveToolboxMain", L"FixSomeBits DriveToolbox", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
                               CW_USEDEFAULT, CW_USEDEFAULT, MulDiv(1200, dpi, 96), MulDiv(800, dpi, 96),
                               nullptr, nullptr, inst, nullptr);
@@ -2210,5 +2365,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int show)
     DispatchMessageW(&m);
   }
   Gdiplus::GdiplusShutdown(g_gdiplus_token);
-  return (int)m.wParam;
+  // Not "return": threads may still be reading drives, and this way nothing they use is destroyed before they end
+  ExitProcess((UINT)m.wParam);
 }

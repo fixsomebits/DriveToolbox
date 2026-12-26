@@ -12,3 +12,4 @@
 #define IDC_AB_SMVER    1008
 #define IDC_AB_LICENSE  1009
 #define IDC_AB_ICON     1010
+#define IDC_AB_DBVER    1011

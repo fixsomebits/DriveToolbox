@@ -1,5 +1,5 @@
 # Changelog
 
-## [1.2.7] – unreleased
+## [1.2.8] – 2026-12-26
 
 First release.

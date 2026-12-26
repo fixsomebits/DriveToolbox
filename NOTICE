@@ -24,7 +24,16 @@ Third-party components:
     https://www.smartmontools.org
     License: GNU GPL version 2 or later (see smartctl\COPYING).
     smartctl is a separate program that DriveToolbox calls; it is not
-    linked into DriveToolbox.exe.
+    linked into DriveToolbox.exe. Complete source code, including the
+    changes, and build script:
+    https://github.com/fixsomebits/DriveToolbox/tree/main/smartctl
+    The drive database (smartctl\drivedb.h) is part of smartmontools, too.
+
+  Runtime libraries in both programs
+    GCC runtime libraries (libstdc++, libgcc): GNU GPL version 3 with the
+    GCC Runtime Library Exception 3.1, https://gcc.gnu.org
+    mingw-w64 runtime with winpthreads: public domain, ZPL 2.1, MIT and
+    BSD licenses, https://www.mingw-w64.org
 
   JSON for Modern C++ 3.11.3
     Copyright (c) 2013-2023 Niels Lohmann

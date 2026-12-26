@@ -59,14 +59,16 @@ int64_t jint(const json & j, std::initializer_list<const char *> path, int64_t d
   const json * p = jget(j, path);
   if (!p)
     return def;
-  if (p->is_number_integer())
-    return p->get<int64_t>();
-  if (p->is_number_unsigned()) {
+  if (p->is_number_unsigned()) {              // first, because unsigned numbers are integers, too
     uint64_t u = p->get<uint64_t>();
     return (u > (uint64_t)INT64_MAX) ? INT64_MAX : (int64_t)u;
   }
-  if (p->is_number_float())
-    return (int64_t)p->get<double>();
+  if (p->is_number_integer())
+    return p->get<int64_t>();
+  if (p->is_number_float()) {
+    double v = p->get<double>();
+    return v >= -9e18 && v <= 9e18 ? (int64_t)v : def;
+  }
   return def;
 }
 
@@ -90,9 +92,10 @@ static std::wstring trim(const std::wstring & s)
 
 std::wstring Drive::type_label() const
 {
+  const wchar_t * dash = current_language() == L_DE || current_language() == L_NL ? L"-" : L" ";
   std::wstring kind;
   if (is_nvme())
-    kind = L"NVMe-SSD";
+    kind = std::wstring(L"NVMe") + dash + L"SSD";
   else if (protocol == "SCSI")
     kind = L"SCSI/SAS";
   else if (rotation_rate == 0)
@@ -104,7 +107,7 @@ std::wstring Drive::type_label() const
   if (is_usb)
     return L"USB · " + kind;
   if (is_ata() && rotation_rate >= 0)
-    return L"SATA-" + kind;
+    return std::wstring(L"SATA") + dash + kind;
   return kind;
 }
 
@@ -168,8 +171,9 @@ static void extract(Drive & d)
   std::string type = jstr(j, { "device", "type" });
   if (!type.empty())
     d.dev_type = type;
-  d.is_usb = (d.dev_type.compare(0, 3, "sat") == 0 || d.dev_type.compare(0, 3, "usb") == 0 ||
-              d.dev_type.compare(0, 3, "snt") == 0);
+  // "sat" is mostly a SATA drive in a USB adapter, but RAID and SAS controllers use it as well. Ask Windows
+  bool sat = d.dev_type.compare(0, 3, "sat") == 0 && (d.bus < 0 || d.bus == BusTypeUsb || d.bus == BusTypeUnknown);
+  d.is_usb = (sat || d.bus == BusTypeUsb || d.dev_type.compare(0, 3, "usb") == 0 || d.dev_type.compare(0, 3, "snt") == 0);
 
   d.rotation_rate = (int)jint(j, { "rotation_rate" }, d.is_nvme() ? 0 : -1);
 
@@ -199,6 +203,8 @@ static void extract(Drive & d)
     d.temp_warn = (int)jint(j, { "temperature", "op_limit_max" }, -1);
   if (d.temp_crit < 0)
     d.temp_crit = (int)jint(j, { "temperature", "critical_limit_max" }, -1);
+  if (d.temp_warn <= 0)
+    d.temp_warn = (int)jint(j, { "temperature", "drive_trip" }, -1);  // SCSI/SAS
   if (d.temp_warn <= 0 && d.rotation_rate > 0)
     d.temp_warn = 55; // typical maximum for HDDs if the drive reports none
 
@@ -243,20 +249,32 @@ static void extract(Drive & d)
   }
 }
 
-static uint64_t ata_raw(const json & j, int id, bool & found)
+int64_t attr_count(const json & a)
 {
-  found = false;
+  // Manufacturers use the same number for different things. The drive database knows the name
+  std::string name = jstr(a, { "name" });
+  for (const char * k : { "Host_", "Not_In_Use", "Sectors_Tot", "Unknown" })
+    if (name.find(k) != std::string::npos)
+      return -1;
+  // The raw value may contain more than the count, e.g. "0 (2 0)" or "3/1250" (errors/sectors). smartctl
+  // knows the format and puts the count first
+  std::string s = jstr(a, { "raw", "string" });
+  size_t n = 0;
+  while (n < s.size() && n < 18 && isdigit((unsigned char)s[n]))
+    n++;
+  if (n && !(n == 1 && s[0] == '0' && s.size() > 1 && s[1] == 'x'))
+    return strtoll(s.substr(0, n).c_str(), nullptr, 10);
+  return jint(a, { "raw", "value" }, 0);
+}
+
+static int64_t ata_count(const json & j, int id)
+{
   const json * t = jget(j, { "ata_smart_attributes", "table" });
-  if (!t || !t->is_array())
-    return 0;
-  for (const auto & a : *t) {
-    if (jint(a, { "id" }, -1) == id) {
-      found = true;
-      int64_t v = jint(a, { "raw", "value" }, 0);
-      return v > 0 ? (uint64_t)v : 0;
-    }
-  }
-  return 0;
+  if (t && t->is_array())
+    for (const auto & a : *t)
+      if (jint(a, { "id" }, -1) == id)
+        return attr_count(a);
+  return -1;
 }
 
 static void evaluate(Drive & d)
@@ -270,19 +288,25 @@ static void evaluate(Drive & d)
     const json * m = jget(j, { "smartctl", "messages" });
     if (m && m->is_array() && !m->empty())
       msg = jstr((*m)[0], { "string" });
+    if (msg.empty())
+      msg = "smartctl, exit status " + std::to_string(d.exit_status);
     d.health = Health::Unknown;
     d.findings.push_back({ Health::Unknown, fmt(tr(S_R_READ_FAILED), utf8_to_w(msg)) });
     return;
   }
 
   const json * ss = jget(j, { "smart_status", "passed" });
+  if (ss && !ss->is_boolean())
+    ss = nullptr;
+  // smartctl calls every critical warning of an NVMe drive a failure. Too hot is not a reason to throw it away
+  const bool only_hot = jint(j, { "nvme_smart_health_information_log", "critical_warning" }, 0) == 0x02;
   bool smart_avail = jbool(j, { "smart_support", "available" }, ss != nullptr);
   if (!ss || !smart_avail) {
     d.health = Health::Unknown;
     d.findings.push_back({ Health::Unknown, tr(S_R_SMART_NA) });
     // Continue: some values may still be available
   }
-  else if (!ss->get<bool>()) {
+  else if (!ss->get<bool>() && !only_hot) {
     add(d, Health::Bad, tr(S_R_SMART_FAILED));
   }
 
@@ -298,19 +322,30 @@ static void evaluate(Drive & d)
           add(d, Health::Caution, fmt(tr(S_R_ATTR_PAST), name));
       }
     }
-    bool f = false;
-    uint64_t v = ata_raw(j, 5, f);
-    if (f && v > 0)
-      add(d, Health::Caution, fmt(tr(S_R_REALLOC), fmt_int((int64_t)v)));
-    v = ata_raw(j, 197, f);
-    if (f && v > 0)
-      add(d, Health::Caution, fmt(tr(S_R_PENDING), fmt_int((int64_t)v)));
-    v = ata_raw(j, 198, f);
-    if (f && v > 0)
-      add(d, Health::Caution, fmt(tr(S_R_UNCORR), fmt_int((int64_t)v)));
-    v = ata_raw(j, 199, f);
-    if (f && v > 0)
-      add(d, Health::Good, fmt(tr(S_R_CRC), fmt_int((int64_t)v)));
+    static const struct { int id; Health level; StrId text; } counts[] = {
+      { 5, Health::Caution, S_R_REALLOC }, { 197, Health::Caution, S_R_PENDING },
+      { 198, Health::Caution, S_R_UNCORR }, { 199, Health::Good, S_R_CRC } };
+    for (const auto & c : counts) {
+      int64_t v = ata_count(j, c.id);
+      if (v > 0)
+        add(d, c.level, fmt(tr(c.text), fmt_int(v)));
+    }
+  }
+
+  // SCSI/SAS
+  if (d.protocol == "SCSI") {
+    int64_t v = jint(j, { "scsi_grown_defect_list" }, 0);
+    if (v > 0)
+      add(d, Health::Caution, fmt(tr(S_R_REALLOC), fmt_int(v)));
+    int64_t e = 0;
+    for (const char * k : { "read", "write", "verify" })
+      e += std::max<int64_t>(0, std::min<int64_t>(jint(j, { "scsi_error_counter_log", k, "total_uncorrected_errors" }, 0), INT32_MAX));
+    if (e > 0)
+      add(d, Health::Caution, fmt(tr(S_R_MEDIA_ERR), fmt_int(e)));
+    // 3: unknown error, 4..7: failed
+    int64_t r = jint(j, { "scsi_self_test_0", "result", "value" }, 0);
+    if (r >= 3 && r <= 7)
+      add(d, Health::Bad, fmt(tr(S_R_ST_FAILED), utf8_to_w(jstr(j, { "scsi_self_test_0", "result", "string" }))));
   }
 
   // NVMe health log
@@ -329,6 +364,12 @@ static void evaluate(Drive & d)
           txt += tr(b.s);
           bad |= b.bad;
         }
+      }
+      if (cw & ~0x3f) {                         // defined after this program was written
+        wchar_t hex[24];
+        swprintf(hex, 24, L"0x%02llX", (unsigned long long)cw);
+        txt += (txt.empty() ? L"" : L", ") + std::wstring(hex);
+        bad = true;
       }
       add(d, bad ? Health::Bad : Health::Caution, fmt(tr(S_R_NVME_CRIT), txt));
     }
@@ -417,10 +458,9 @@ std::vector<AttrRow> attr_rows(const Drive & d)
       AttrRow r;
       int id = (int)jint(a, { "id" }, 0);
       std::string wf = jstr(a, { "when_failed" });
-      int64_t raw = jint(a, { "raw", "value" }, 0);
       if (wf == "now")
         r.level = Health::Bad;
-      else if (wf == "past" || ((id == 5 || id == 197 || id == 198) && raw > 0))
+      else if (wf == "past" || ((id == 5 || id == 197 || id == 198) && attr_count(a) > 0))
         r.level = Health::Caution;
       r.id = std::to_wstring(id);
       r.name = utf8_to_w(jstr(a, { "name" }));

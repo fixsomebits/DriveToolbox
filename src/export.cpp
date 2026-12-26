@@ -4,6 +4,7 @@
 //
 // Save results as HTML report, text (smartctl -x), JSON or CSV.
 
+#include <cstring>
 #include <windows.h>
 #include <cstdio>
 #include "export.h"
@@ -165,7 +166,7 @@ static std::string html_drive(const Drive & d, int idx)
 static std::string html_report(const std::vector<const Drive *> & drives)
 {
   std::string s;
-  s += "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">\n";
+  s += "<!DOCTYPE html>\n<html lang=\"" + std::string(lang_code()) + "\"><head><meta charset=\"utf-8\">\n";
   s += "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n";
   s += "<title>" + h8(std::wstring(tr(S_REPORT_TITLE)) + L" – " + computer_name()) + "</title>\n<style>\n";
   s +=
@@ -258,13 +259,16 @@ static std::string json_report(const std::vector<const Drive *> & drives)
     e["smartctl"] = d->j;
     r["drives"].push_back(e);
   }
-  return r.dump(2) + "\n";
+  return r.dump(2, ' ', false, json::error_handler_t::replace) + "\n";
 }
 
 static std::string csv_field(const std::wstring & v)
 {
   std::string s = u8(v);
-  bool quote = s.find_first_of(";\"\r\n") != std::string::npos;
+  // Text from a drive must not become a formula in Excel
+  if (!s.empty() && strchr("=+-@\t", s[0]))
+    s.insert(s.begin(), '\'');
+  bool quote = s.find_first_of(";,\"\r\n") != std::string::npos;
   if (!quote)
     return s;
   std::string r = "\"";

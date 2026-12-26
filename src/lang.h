@@ -20,7 +20,7 @@ enum StrId {
   // Health
   S_H_GOOD, S_H_CAUTION, S_H_BAD, S_H_UNKNOWN,
   // Status bar
-  S_STAT_SCAN, S_STAT_READ, S_STAT_FOUND, S_STAT_NONE, S_STAT_NOSMARTCTL, S_STAT_DEMO,
+  S_STAT_SCAN, S_STAT_READ, S_STAT_FOUND, S_STAT_NONE, S_STAT_SCANFAIL, S_STAT_NOSMARTCTL, S_STAT_DEMO,
   S_READING,
   // Summary
   S_MODEL, S_SERIAL, S_FIRMWARE, S_INTERFACE, S_CAPACITY, S_DEVICE, S_FAMILY,
@@ -38,7 +38,7 @@ enum StrId {
   S_ATTR_OK, S_FAILING_NOW, S_FAILED_PAST,
   // Self-test
   S_ST_RUNNING, S_ST_STARTED, S_ST_ABORTED, S_ST_START_FAILED, S_ST_DONE,
-  S_ST_CONFIRM, S_ST_CONFIRM_TIME, S_ST_NOT_SUPPORTED, S_ST_NO_RUNNING, S_ST_NONE_LOGGED,
+  S_ST_ASK_SHORT, S_ST_ASK_LONG, S_ST_CONFIRM, S_ST_CONFIRM_TIME, S_ST_NOT_SUPPORTED, S_ST_NO_RUNNING, S_ST_NONE_LOGGED,
   S_ERRLOG_EMPTY,
   // Export
   S_EXPORT_OK, S_EXPORT_FAIL, S_REPORT_TITLE, S_REPORT_COMPUTER, S_REPORT_DATE,
@@ -51,6 +51,9 @@ enum StrId {
   S_D_EXIT, S_D_FORMAT_CAPS, S_D_SANITIZE_CAPS, S_D_OPT_CMDS, S_YES, S_NO, S_SSD_NOROT, S_D_LBA_SIZE,
   S_DEMO_NO_ACTION, S_BUSY,
   S_RAW_LOADING, S_EXPORT_PENDING, S_STAT_DETAILS, S_SPLASH_READ,
+  // Drive database
+  S_DB_MENU, S_DB_ASK, S_DB_RUNNING, S_DB_UPDATED, S_DB_CURRENT,
+  S_DB_E_DOWNLOAD, S_DB_E_SIGNATURE, S_DB_E_REJECTED, S_DB_E_WRITE, S_AB_DB,
   S_COUNT
 };
 
@@ -59,5 +62,6 @@ int  get_language_setting();       // -1 = automatic
 int  current_language();
 const wchar_t * tr(StrId id);
 const wchar_t * lang_name(int lang); // native name
+const char * lang_code();            // of the current language, e.g. "de"
 wchar_t thousands_sep();
 wchar_t decimal_sep();

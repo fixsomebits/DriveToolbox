@@ -89,17 +89,21 @@ std::wstring quote_arg(const std::wstring & s)
 {
   if (!s.empty() && s.find_first_of(L" \t\"") == std::wstring::npos)
     return s;
+  // Backslashes are special only in front of a quote, there they count twice
   std::wstring r = L"\"";
+  size_t slashes = 0;
   for (wchar_t c : s) {
     if (c == L'"')
-      r += L'\\';
+      r.append(slashes + 1, L'\\');
+    slashes = c == L'\\' ? slashes + 1 : 0;
     r += c;
   }
+  r.append(slashes, L'\\');
   return r + L"\"";
 }
 
 bool run_process(const std::wstring & exe, const std::wstring & args,
-                 std::string & output, unsigned & exit_code, unsigned timeout_ms)
+                 std::string & output, unsigned & exit_code, unsigned timeout_ms, const std::wstring & folder)
 {
   output.clear();
   exit_code = (unsigned)-1;
@@ -136,7 +140,7 @@ bool run_process(const std::wstring & exe, const std::wstring & args,
   PROCESS_INFORMATION pi = {};
   BOOL ok = CreateProcessW(exe.c_str(), cmdbuf.data(), nullptr, nullptr, TRUE,
                            CREATE_NO_WINDOW | (have_attrs ? EXTENDED_STARTUPINFO_PRESENT : 0),
-                           nullptr, nullptr, &si.StartupInfo, &pi);
+                           nullptr, folder.empty() ? nullptr : folder.c_str(), &si.StartupInfo, &pi);
   if (have_attrs)
     DeleteProcThreadAttributeList(attrs);
   CloseHandle(wr);
@@ -148,8 +152,13 @@ bool run_process(const std::wstring & exe, const std::wstring & args,
   // Read until the pipe is closed (process ended)
   char buf[16384];
   DWORD n = 0;
+  const size_t MAX_OUTPUT = 64 << 20;           // a healthy smartctl prints some 10 KB
   DWORD start = GetTickCount();
   for (;;) {
+    if (GetTickCount() - start > timeout_ms || output.size() > MAX_OUTPUT) {
+      TerminateProcess(pi.hProcess, 1);
+      break;
+    }
     DWORD avail = 0;
     if (!PeekNamedPipe(rd, nullptr, 0, nullptr, &avail, nullptr))
       break; // pipe closed
@@ -164,10 +173,6 @@ bool run_process(const std::wstring & exe, const std::wstring & args,
       while (PeekNamedPipe(rd, nullptr, 0, nullptr, &avail, nullptr) && avail &&
              ReadFile(rd, buf, sizeof(buf), &n, nullptr) && n)
         output.append(buf, n);
-      break;
-    }
-    if (GetTickCount() - start > timeout_ms) {
-      TerminateProcess(pi.hProcess, 1);
       break;
     }
   }

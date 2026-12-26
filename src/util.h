@@ -23,10 +23,15 @@ std::wstring fmt_capacity(uint64_t bytes);       // rounded like vendors (256 GB
 // Run a program, capture stdout (and stderr), wait for exit.
 // Returns false if the process could not be started.
 bool run_process(const std::wstring & exe, const std::wstring & args,
-                 std::string & output, unsigned & exit_code, unsigned timeout_ms = 120000);
+                 std::string & output, unsigned & exit_code, unsigned timeout_ms = 120000,
+                 const std::wstring & folder = L"");   // folder: working directory
 
 std::wstring exe_dir();
 std::wstring computer_name();
 std::wstring now_string(bool for_filename);
 std::string  html_escape(const std::string & s);
 std::wstring quote_arg(const std::wstring & s);
+
+// Opens a link or file with the normal rights of the user
+struct HWND__;
+void open_for_user(HWND__ * owner, const std::wstring & what);
