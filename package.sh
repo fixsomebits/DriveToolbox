@@ -8,6 +8,8 @@ N=DriveToolbox-$V
 rm -rf out/pkg "out/$N.zip"
 mkdir -p "out/pkg/$N/smartctl"
 cp out/x64/DriveToolbox.exe LICENSE NOTICE README.md "out/pkg/$N/"
+mkdir -p "out/pkg/$N/tools"
+cp tools/raid-info.ps1 "out/pkg/$N/tools/"
 cp out/smartctl/smartctl.exe smartctl/drivedb.h "out/pkg/$N/smartctl/"
 tar -xzOf smartctl/smartmontools-*.tar.gz --wildcards 'smartmontools-*/COPYING' > "out/pkg/$N/smartctl/COPYING"
 (cd out/pkg && zip -qr "../$N.zip" "$N")

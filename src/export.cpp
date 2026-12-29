@@ -113,7 +113,7 @@ static std::string html_drive(const Drive & d, int idx)
   s += html_kv(tr(S_MODEL), d.model);
   if (!d.family.empty())
     s += html_kv(tr(S_FAMILY), d.family);
-  s += html_kv(tr(S_SERIAL), d.serial);
+  s += html_kv(tr(S_SERIAL), shown_serial(d));
   s += html_kv(tr(S_FIRMWARE), d.firmware);
   s += html_kv(tr(S_CAPACITY), d.capacity_bytes ? fmt_capacity(d.capacity_bytes) + L" (" + fmt_int((int64_t)d.capacity_bytes) + L" Bytes)" : L"");
   s += html_kv(tr(S_INTERFACE), d.interface_str);
@@ -231,11 +231,12 @@ static std::string text_report(const std::vector<const Drive *> & drives)
       s += "  - " + u8(f.text) + "\r\n";
     s += "==============================================================================\r\n";
     // Normalize line endings
+    const std::string src = shown_text(*d);
     std::string t;
-    for (size_t i = 0; i < d->text.size(); i++) {
-      if (d->text[i] == '\n' && (i == 0 || d->text[i - 1] != '\r'))
+    for (size_t i = 0; i < src.size(); i++) {
+      if (src[i] == '\n' && (i == 0 || src[i - 1] != '\r'))
         t += '\r';
-      t += d->text[i];
+      t += src[i];
     }
     s += t + "\r\n\r\n";
   }
@@ -263,7 +264,7 @@ static std::string json_report(const std::vector<const Drive *> & drives)
     e["findings"] = json::array();
     for (const auto & f : d->findings)
       e["findings"].push_back({ { "level", hn[(int)f.level + 1] }, { "text", u8(f.text) } });
-    e["smartctl"] = d->j;
+    e["smartctl"] = shown_json(*d);
     r["drives"].push_back(e);
   }
   return r.dump(2, ' ', false, json::error_handler_t::replace) + "\n";
@@ -306,7 +307,7 @@ static std::string csv_report(const std::vector<const Drive *> & drives)
     for (const auto & f : d->findings)
       notes += (notes.empty() ? L"" : L" | ") + f.text;
     std::vector<std::wstring> row = {
-      d->name_letters(), d->model, d->serial, d->firmware, d->type_label(),
+      d->name_letters(), d->model, shown_serial(*d), d->firmware, d->type_label(),
       gb((int64_t)d->capacity_bytes), health_text(d->health), num(life_left(*d)), num(d->temperature),
       num(d->power_on_hours), num(d->power_cycles), gb(d->bytes_written), gb(d->bytes_read), notes, utf8_to_w(d->dev_name + " -d " + d->dev_type) };
     for (size_t i = 0; i < row.size(); i++)

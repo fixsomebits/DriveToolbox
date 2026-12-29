@@ -13,3 +13,16 @@
 #define IDC_AB_LICENSE  1009
 #define IDC_AB_ICON     1010
 #define IDC_AB_DBVER    1011
+#define IDD_POWER       101
+#define IDC_PM_DRIVE    1101
+#define IDC_PM_HINT     1102
+// APM and AAM have the same controls in the same order
+#define IDC_PM_APM      1110
+#define IDC_PM_AAM      1120
+#define PM_TITLE        0
+#define PM_SLIDER       1
+#define PM_LEFT         2
+#define PM_RIGHT        3
+#define PM_VALUE        4
+#define PM_SET          5
+#define PM_OFF          6

@@ -28,6 +28,9 @@ Third-party components:
     changes, and build script:
     https://github.com/fixsomebits/DriveToolbox/tree/main/smartctl
     The drive database (smartctl\drivedb.h) is part of smartmontools, too.
+    The buffer layouts for the drivers of Intel RST, Intel VROC and MegaRAID
+    are based on CrystalDiskInfo, Copyright (c) 2008-2023 hiyohiyo,
+    https://github.com/hiyohiyo/CrystalDiskInfo, MIT License (text below).
 
   Runtime libraries in both programs
     GCC runtime libraries (libstdc++, libgcc): GNU GPL version 3 with the

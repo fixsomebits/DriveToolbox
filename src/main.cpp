@@ -23,6 +23,7 @@
 #include <windows.h>
 #include <windowsx.h>
 #include <commctrl.h>
+#include <dwmapi.h>
 #include <commdlg.h>
 #include <shellapi.h>
 #include <uxtheme.h>
@@ -38,6 +39,7 @@ using std::max;
 #include <map>
 #include <fstream>
 #include <sstream>
+#include <set>
 
 #include "drive.h"
 #include "drivedb.h"
@@ -51,11 +53,14 @@ using std::max;
 // Constants
 
 enum {
-  IDC_BTN_REFRESH = 101, IDC_BTN_SAVE, IDC_BTN_LANG, IDC_BTN_ABOUT,
+  IDC_BTN_REFRESH = 101, IDC_BTN_SAVE, IDC_BTN_OPTIONS, IDC_BTN_LANG, IDC_BTN_ABOUT,
   IDC_LIST = 110, IDC_SUMMARY, IDC_TAB, IDC_LV_ATTR, IDC_LV_SELF, IDC_LV_ERR, IDC_LV_DET, IDC_RAW,
   IDC_ST_SHORT = 120, IDC_ST_LONG, IDC_ST_ABORT, IDC_ST_PROGRESS, IDC_ST_LABEL,
-  IDM_SAVE_HTML = 201, IDM_SAVE_TEXT, IDM_SAVE_JSON, IDM_SAVE_CSV,
+  IDM_SAVE_HTML = 201, IDM_SAVE_TEXT, IDM_SAVE_JSON, IDM_SAVE_CSV, IDM_SAVE_IMAGE,
   IDM_DB_UPDATE = 210, IDM_ABOUT,
+  IDM_OP_SOUND = 220, IDM_OP_EVENTLOG, IDM_OP_HIDE, IDM_OP_POWER,
+  IDM_OP_AUTO_FIRST = 230,       // + index in AUTO_MINUTES
+  IDM_OP_THEME_FIRST = 240,      // + Theme
   IDM_LANG_AUTO = 300, IDM_LANG_FIRST = 301,
 };
 
@@ -67,25 +72,39 @@ enum {
   WM_APP_STRESULT,             // lParam: StResult*
   WM_APP_POLL,                 // lParam: PollResult*
   WM_APP_REREAD,               // lParam: Drive* (re-read drive)
+  WM_APP_POWERDONE,            // to the APM/AAM dialog. lParam: PowerResult*
   WM_APP_DBDONE,               // wParam: DbUpdate, lParam: std::wstring* (detail)
 };
 
 const UINT_PTR TIMER_POLL = 1;
 const UINT_PTR TIMER_ANIM = 2;
+const UINT_PTR TIMER_AUTO = 3;
+const int AUTO_MINUTES[] = { 0, 1, 5, 10, 30, 60 };   // 0 = off
 const int MAX_PARALLEL = 3;     // smartctl processes running at the same time
 
 // Colors
-const COLORREF C_BG        = RGB(0xF1, 0xF5, 0xF9);
-const COLORREF C_PANEL     = RGB(0xFF, 0xFF, 0xFF);
-const COLORREF C_HEADER    = RGB(0x1E, 0x29, 0x3B);
-const COLORREF C_HEADER_HI = RGB(0x33, 0x41, 0x55);
-const COLORREF C_HEADER_PR = RGB(0x47, 0x55, 0x69);
-const COLORREF C_TEXT      = RGB(0x0F, 0x17, 0x2A);
-const COLORREF C_TEXT2     = RGB(0x64, 0x74, 0x8B);
-const COLORREF C_BORDER    = RGB(0xE2, 0xE8, 0xF0);
-const COLORREF C_ACCENT    = RGB(0x38, 0xBD, 0xF8);
-const COLORREF C_TILE      = RGB(0xF8, 0xFA, 0xFC);
-const COLORREF C_INFO      = RGB(0x3B, 0x82, 0xF6);
+static COLORREF C_BG, C_PANEL, C_HEADER, C_HEADER_HI, C_HEADER_PR, C_TEXT, C_TEXT2, C_BORDER, C_ACCENT, C_TILE, C_INFO,
+                C_STATUS, C_TRACK, C_RING;
+static bool g_dark = false;
+
+static void set_palette(bool dark)
+{
+  g_dark = dark;
+  C_BG        = dark ? RGB(0x0F, 0x17, 0x2A) : RGB(0xF1, 0xF5, 0xF9);
+  C_PANEL     = dark ? RGB(0x1E, 0x29, 0x3B) : RGB(0xFF, 0xFF, 0xFF);
+  C_HEADER    = dark ? RGB(0x0B, 0x11, 0x20) : RGB(0x1E, 0x29, 0x3B);
+  C_HEADER_HI = RGB(0x33, 0x41, 0x55);
+  C_HEADER_PR = RGB(0x47, 0x55, 0x69);
+  C_TEXT      = dark ? RGB(0xE2, 0xE8, 0xF0) : RGB(0x0F, 0x17, 0x2A);
+  C_TEXT2     = dark ? RGB(0x94, 0xA3, 0xB8) : RGB(0x64, 0x74, 0x8B);
+  C_BORDER    = dark ? RGB(0x3B, 0x4A, 0x60) : RGB(0xE2, 0xE8, 0xF0);
+  C_ACCENT    = RGB(0x38, 0xBD, 0xF8);
+  C_TILE      = dark ? RGB(0x27, 0x34, 0x49) : RGB(0xF8, 0xFA, 0xFC);
+  C_INFO      = dark ? RGB(0x60, 0xA5, 0xFA) : RGB(0x3B, 0x82, 0xF6);
+  C_STATUS    = dark ? RGB(0x0B, 0x11, 0x20) : RGB(0xE2, 0xE8, 0xF0);
+  C_TRACK     = dark ? RGB(0x47, 0x55, 0x69) : RGB(0xCB, 0xD5, 0xE1);
+  C_RING      = dark ? RGB(0x33, 0x41, 0x55) : RGB(0xFF, 0xFF, 0xFF);
+}
 
 static COLORREF health_color(Health h)
 {
@@ -99,6 +118,13 @@ static COLORREF health_color(Health h)
 
 static COLORREF health_tint(Health h)
 {
+  if (g_dark)
+    switch (h) {
+      case Health::Good:    return RGB(0x14, 0x3D, 0x2B);
+      case Health::Caution: return RGB(0x4A, 0x36, 0x10);
+      case Health::Bad:     return RGB(0x50, 0x1E, 0x24);
+      default:              return RGB(0x33, 0x41, 0x55);
+    }
   switch (h) {
     case Health::Good:    return RGB(0xDC, 0xFC, 0xE7);
     case Health::Caution: return RGB(0xFE, 0xF3, 0xC7);
@@ -109,6 +135,13 @@ static COLORREF health_tint(Health h)
 
 static COLORREF health_text_color(Health h)
 {
+  if (g_dark)
+    switch (h) {
+      case Health::Good:    return RGB(0x6E, 0xE7, 0x9F);
+      case Health::Caution: return RGB(0xFB, 0xCF, 0x5B);
+      case Health::Bad:     return RGB(0xFC, 0xA5, 0xA5);
+      default:              return RGB(0xCB, 0xD5, 0xE1);
+    }
   switch (h) {
     case Health::Good:    return RGB(0x15, 0x80, 0x3D);
     case Health::Caution: return RGB(0xB4, 0x53, 0x09);
@@ -124,7 +157,7 @@ static HINSTANCE g_inst;
 static HWND g_hwnd, g_list, g_summary, g_tab, g_lv[4], g_raw;
 static HWND g_tip;                 // tooltip of the drive list
 static int  g_tip_item = -1;       // list item the tooltip belongs to
-const int NUM_BTN = 4;
+const int NUM_BTN = 5;
 static HWND g_btn[NUM_BTN];
 static HWND g_st_btn[3], g_st_progress, g_st_label;
 static bool g_st_bar = true;           // room for the progress bar next to the buttons
@@ -156,6 +189,13 @@ static int  g_pending_export = -1; // ExportFormat to save after reading
 static std::wstring g_smartctl_version;
 static int  g_hot_btn = -1;
 static int  g_tab_sel = 0;
+// Options
+static int  g_auto_min = 0;        // minutes between two automatic refreshes, 0 = off
+enum Theme { TH_AUTO, TH_LIGHT, TH_DARK };
+static int  g_theme = TH_AUTO;     // appearance, automatic = as set in Windows
+static bool g_sound = false;       // when a rating gets worse
+static bool g_eventlog = false;    // rating changes go to the event log of Windows
+static bool g_cli_hide = false, g_cli_eventlog = false;   // --hide-serials, --eventlog
 
 static int S(int v) { return MulDiv(v, g_dpi, 96); }
 static float S(float v) { return v * g_dpi / 96.0f; }
@@ -165,23 +205,32 @@ static float S(float v) { return v * g_dpi / 96.0f; }
 
 static const wchar_t * REG_KEY = L"Software\\fixsomebits\\DriveToolbox";
 
-static void load_settings()
+static DWORD load_setting_dword(const wchar_t * name, DWORD def, const wchar_t * sub = L"")
 {
-  HKEY k;
-  int lang = -1;
-  if (RegOpenKeyExW(HKEY_CURRENT_USER, REG_KEY, 0, KEY_READ, &k) == ERROR_SUCCESS) {
-    DWORD v = 0, sz = sizeof(v), type = 0;
-    if (RegQueryValueExW(k, L"Language", nullptr, &type, (LPBYTE)&v, &sz) == ERROR_SUCCESS && type == REG_DWORD)
-      lang = (int)v;
-    RegCloseKey(k);
-  }
-  set_language(lang);
+  DWORD v = 0, sz = sizeof(v);
+  return RegGetValueW(HKEY_CURRENT_USER, (std::wstring(REG_KEY) + sub).c_str(), name, RRF_RT_REG_DWORD, nullptr, &v, &sz) == ERROR_SUCCESS ? v : def;
 }
 
-static void save_setting_dword(const wchar_t * name, DWORD v)
+static void load_settings()
+{
+  set_language((int)load_setting_dword(L"Language", (DWORD)-1));
+  // Saving from the command line depends on the command line only
+  g_hide_serials = g_export_file.empty() ? load_setting_dword(L"HideSerials", 0) != 0 : g_cli_hide;
+  g_eventlog     = g_export_file.empty() ? load_setting_dword(L"EventLog", 0) != 0 : g_cli_eventlog;
+  if (!g_export_file.empty())
+    return;
+  g_sound = load_setting_dword(L"Sound", 0) != 0;
+  g_theme = (int)std::min<DWORD>(load_setting_dword(L"Theme", TH_AUTO), TH_DARK);
+  const int min = (int)load_setting_dword(L"AutoRefresh", 0);
+  for (int a : AUTO_MINUTES)
+    if (a == min)
+      g_auto_min = min;
+}
+
+static void save_setting_dword(const wchar_t * name, DWORD v, const wchar_t * sub = L"")
 {
   HKEY k;
-  if (RegCreateKeyExW(HKEY_CURRENT_USER, REG_KEY, 0, nullptr, 0, KEY_WRITE, nullptr, &k, nullptr) == ERROR_SUCCESS) {
+  if (RegCreateKeyExW(HKEY_CURRENT_USER, (std::wstring(REG_KEY) + sub).c_str(), 0, nullptr, 0, KEY_WRITE, nullptr, &k, nullptr) == ERROR_SUCCESS) {
     RegSetValueExW(k, name, 0, REG_DWORD, (const BYTE *)&v, sizeof(v));
     RegCloseKey(k);
   }
@@ -355,6 +404,10 @@ static std::wstring health_label(Health h) { return health_text(h); }
 // ---------------------------------------------------------------------------
 // smartctl access
 
+static std::set<std::string> g_twins;     // second names of drives that are in the list already, see WM_APP_PHASE1
+static bool g_automatic = false;          // the drives are read by the automatic refresh
+static int  g_read_lang = -1;             // language when the drives were read
+
 static std::string strip_to_json(const std::string & s)
 {
   size_t p = s.find('{');
@@ -455,11 +508,27 @@ static int query_bus(int n)
   return ok && got >= offsetof(STORAGE_DEVICE_DESCRIPTOR, BusType) + sizeof(STORAGE_BUS_TYPE) ? (int)((STORAGE_DEVICE_DESCRIPTOR *)buf)->BusType : -1;
 }
 
-static void read_drive_json(Drive & d)
+// wake = false: a hard disk in standby is not read, d.asleep is set instead
+static void read_drive_json(Drive & d, bool wake = true)
 {
   std::string out;
   unsigned code = 0;
-  if (run_smartctl(L"-x -j " + dev_args(d), out, code)) {
+  const unsigned ASLEEP = 255;                  // smartctl itself never ends with all bits set
+  bool ran = run_smartctl((wake ? L"-x -j " : L"-n standby," + std::to_wstring(ASLEEP) + L" -x -j ") + dev_args(d), out, code);
+  if (ran && !wake && code == ASLEEP) {
+    json j;
+    try { j = json::parse(strip_to_json(out)); } catch (...) {}
+    // -1: the question failed. smartctl takes that for a sleeping drive, but some USB adapters just do not know it
+    const json * p = jget(j, { "power_mode" });
+    if (p && p->is_array() && !p->empty())
+      p = &p->back();
+    if (!p || jint(*p, { "ata_value" }, 0) != -1) {
+      d.asleep = true;
+      return;
+    }
+    ran = run_smartctl(L"-x -j " + dev_args(d), out, code);
+  }
+  if (ran) {
     try {
       d.j = json::parse(strip_to_json(out));
     }
@@ -495,12 +564,12 @@ static bool is_card_reader_slot(const Drive & d)
 {
   // Empty card reader slots and similar: SCSI devices without medium. A drive that cannot be
   // read is not one of them and must stay visible
-  return d.protocol == "SCSI" && !d.capacity_bytes && (d.no_medium || d.read_ok);
+  return d.protocol == "SCSI" && !d.behind_raid() && !d.capacity_bytes && (d.no_medium || d.read_ok);
 }
 
 typedef std::vector<std::unique_ptr<Drive>> DriveList;
 struct Progress { int done, total, phase; std::wstring name; };
-struct TextResult { std::string dev, type, text; };
+struct TextResult { std::string id, text; };
 
 static void post_progress(HWND hwnd, int gen, int done, int total, int phase, const std::wstring & name)
 {
@@ -534,7 +603,10 @@ static std::string read_file(const std::wstring & path)
 // Reads all drives in two phases:
 // 1. smartctl -x -j of every drive (everything the user interface needs)
 // 2. smartctl -x text output (raw output tab, text export) in the background
-static void worker_refresh(HWND hwnd, int gen)
+// skip: second names of drives that are in the list already (automatic refresh)
+// dozing: drives that are left alone if they are in standby (automatic refresh)
+static void worker_refresh(HWND hwnd, int gen, const std::set<std::string> & dozing,
+                           const std::set<std::string> & skip)
 {
   std::vector<Drive> list;
   std::vector<std::wstring> demo_files;
@@ -555,7 +627,6 @@ static void worker_refresh(HWND hwnd, int gen)
     std::string out;
     unsigned code = 0;
     json scan;
-    find_db_arg();
     if (run_smartctl(L"--scan-open -j", out, code)) {
       try { scan = json::parse(strip_to_json(out)); } catch (...) {}
     }
@@ -567,6 +638,7 @@ static void worker_refresh(HWND hwnd, int gen)
           d.dev_name = jstr(e, { "name" });
           d.dev_type = jstr(e, { "type" });
           d.protocol = jstr(e, { "protocol" });
+          d.id = d.dev_name + " " + d.dev_type;
           if (!d.dev_name.empty())
             list.push_back(d);
         }
@@ -580,6 +652,10 @@ static void worker_refresh(HWND hwnd, int gen)
   std::atomic<int> done{ 0 };
   post_progress(hwnd, gen, 0, n, 1, L"");
   parallel_for(n, [&](int i) {
+    if (skip.count(list[i].id)) {
+      post_progress(hwnd, gen, ++done, n, 1, L"");
+      return;
+    }
     auto d = std::make_unique<Drive>(list[i]);
     if (!g_demo_dir.empty()) {
       if (g_demo_delay > 0)
@@ -590,12 +666,13 @@ static void worker_refresh(HWND hwnd, int gen)
       d->dev_name = jstr(d->j, { "device", "name" });
       d->dev_type = jstr(d->j, { "device", "type" });
       d->protocol = jstr(d->j, { "device", "protocol" });
+      d->id = d->dev_name + " " + d->dev_type;
       d->disk_no = disk_number(d->dev_name);
       d->letters = utf8_to_w(jstr(d->j, { "demo_letters" }));
       analyze_drive(*d);
     }
     else
-      read_drive_json(*d);
+      read_drive_json(*d, !dozing.count(d->id));
     std::wstring name = d->model;
     (*result)[i] = std::move(d);
     post_progress(hwnd, gen, ++done, n, 1, name);
@@ -606,7 +683,7 @@ static void worker_refresh(HWND hwnd, int gen)
   // (in demo mode only with --demo-delay, to test the progress display)
   if (g_demo_dir.empty() || g_demo_delay > 0)
     for (const auto & d : *result)
-      if (d && d->read_ok)
+      if (d && d->read_ok && !d->asleep)
         idents.push_back(Drive(*d));
   PostMessageW(hwnd, WM_APP_PHASE1, gen, (LPARAM)result);
 
@@ -623,7 +700,7 @@ static void worker_refresh(HWND hwnd, int gen)
       Sleep(g_demo_delay);
       text = idents[i].text;
     }
-    auto r = new TextResult{ idents[i].dev_name, idents[i].dev_type, text };
+    auto r = new TextResult{ idents[i].id, text };
     PostMessageW(hwnd, WM_APP_TEXT, gen, (LPARAM)r);
     post_progress(hwnd, gen, ++done2, m, 2, L"");
   });
@@ -673,10 +750,10 @@ static bool selftest_question(const std::wstring & dev, SelfTestSnap & s)
   return s.ok;
 }
 
-static Drive * find_drive(const std::string & dev)
+static Drive * find_drive(const std::string & id)
 {
   for (auto & d : g_drives)
-    if (d->dev_name == dev)
+    if (d->id == id)
       return d.get();
   return nullptr;
 }
@@ -701,7 +778,7 @@ static void start_selftest(int kind) // 0 short, 1 long, 2 abort
   }
   else {
     if (!d.selftest_supported) {
-      MessageBoxW(g_hwnd, tr(S_ST_NOT_SUPPORTED), APP_NAME_W, MB_ICONINFORMATION);
+      MessageBoxW(g_hwnd, tr(d.behind_raid() ? S_ST_RAID : S_ST_NOT_SUPPORTED), APP_NAME_W, MB_ICONINFORMATION);
       return;
     }
     int minutes = (kind == 0) ? d.selftest_short_min : d.selftest_long_min;
@@ -715,7 +792,7 @@ static void start_selftest(int kind) // 0 short, 1 long, 2 abort
   }
   if (g_busy)                                  // a refresh may have begun while the question was open
     return;
-  std::string dev = d.dev_name;
+  std::string dev = d.id;
   if (Drive * now = kind == 2 ? nullptr : find_drive(dev)) {
     now->selftest.starting = true;             // a sleeping hard disk needs some seconds to answer
     now->selftest.text = StText::Starting;
@@ -757,7 +834,7 @@ static void poll_selftests()
   std::vector<Question> todo;
   for (auto & d : g_drives)
     if (d->selftest.running)
-      todo.push_back({ d->dev_name, d->selftest.id, dev_args(*d) });
+      todo.push_back({ d->id, d->selftest.id, dev_args(*d) });
   if (todo.empty()) {
     KillTimer(g_hwnd, TIMER_POLL);
     return;
@@ -777,6 +854,7 @@ static void poll_selftests()
 static void reread_drive_async(const Drive & src)
 {
   auto copy = new Drive();
+  copy->id = src.id;
   copy->dev_name = src.dev_name;
   copy->dev_type = src.dev_type;
   copy->protocol = src.protocol;
@@ -792,6 +870,14 @@ static void reread_drive_async(const Drive & src)
 
 static void lv_set_columns(HWND lv, const std::vector<std::pair<std::wstring, int>> & cols)
 {
+  // Only if something is different: the user may have changed the width
+  static std::map<HWND, std::wstring> current;
+  std::wstring key = std::to_wstring(g_dpi);
+  for (const auto & c : cols)
+    key += L"|" + c.first;
+  if (current[lv] == key)
+    return;
+  current[lv] = key;
   while (ListView_DeleteColumn(lv, 0)) {}
   int i = 0;
   for (const auto & c : cols) {
@@ -815,6 +901,22 @@ static void lv_add(HWND lv, const std::vector<std::wstring> & cells, int flag = 
   for (size_t c = 1; c < cells.size(); c++)
     ListView_SetItemText(lv, idx, (int)c, (LPWSTR)cells[c].c_str());
 }
+
+// Keeps position and marked row of a table while it is filled again with the same drive
+struct KeepView {
+  HWND lv; int top, sel;
+  KeepView(HWND h, bool keep) : lv(h), top(keep ? ListView_GetTopIndex(h) : -1), sel(keep ? ListView_GetNextItem(h, -1, LVNI_SELECTED) : -1) {}
+  ~KeepView()
+  {
+    const int n = ListView_GetItemCount(lv);
+    if (sel >= 0 && sel < n)
+      ListView_SetItemState(lv, sel, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+    if (top >= 0 && top < n) {
+      ListView_EnsureVisible(lv, n - 1, FALSE);
+      ListView_EnsureVisible(lv, top, FALSE);
+    }
+  }
+};
 
 static std::wstring w(const std::string & s) { return utf8_to_w(s); }
 static std::wstring num(int64_t v) { return v >= 0 ? fmt_int(v) : tr(S_NA); }
@@ -927,6 +1029,34 @@ static void fill_errlog(const Drive & d)
   SendMessageW(lv, WM_SETREDRAW, TRUE, 0);
 }
 
+// Level of APM (1..254) or AAM (128..254) with a short explanation. -1 = switched off
+static std::wstring power_level_text(bool apm, int level)
+{
+  if (level < 0)
+    return tr(S_PM_OFF);
+  std::wstring s = std::to_wstring(level);
+  if (apm)
+    s += std::wstring(L" – ") + tr(level < 128 ? S_PM_STANDBY : S_PM_NOSTANDBY);
+  else if (level == 128 || level == 254)
+    s += std::wstring(L" – ") + tr(level == 128 ? S_PM_QUIET : S_PM_FAST);
+  return s;
+}
+
+static int power_level(const json & j, const char * key)
+{
+  return jbool(j, { key, "enabled" }) ? (int)jint(j, { key, "level" }) : -1;
+}
+
+static std::wstring power_text(const json & j, const char * key)
+{
+  return power_level_text(!strcmp(key, "ata_apm"), power_level(j, key));
+}
+
+static bool has_power_settings(const Drive & d)
+{
+  return d.is_ata() && d.read_ok && !d.behind_raid() && (jget(d.j, { "ata_apm" }) || jget(d.j, { "ata_aam" }));
+}
+
 static void fill_details(const Drive & d)
 {
   HWND lv = g_lv[3];
@@ -939,7 +1069,7 @@ static void fill_details(const Drive & d)
 
   add(tr(S_MODEL), d.model);
   add(tr(S_FAMILY), d.family);
-  add(tr(S_SERIAL), d.serial);
+  add(tr(S_SERIAL), shown_serial(d));
   add(tr(S_FIRMWARE), d.firmware);
   if (d.capacity_bytes)
     add(tr(S_CAPACITY), fmt_capacity(d.capacity_bytes) + L" (" + fmt_int((int64_t)d.capacity_bytes) + L" Bytes)");
@@ -957,6 +1087,10 @@ static void fill_details(const Drive & d)
     add(tr(S_D_TRIM), yn(jbool(j, { "trim", "supported" })));
   if (jget(j, { "write_cache", "enabled" }))
     add(tr(S_D_WCACHE), yn(jbool(j, { "write_cache", "enabled" })));
+  if (jget(j, { "ata_apm" }))
+    add(tr(S_APM), power_text(j, "ata_apm"));
+  if (jget(j, { "ata_aam" }))
+    add(tr(S_AAM), power_text(j, "ata_aam"));
   add(tr(S_D_SECURITY), w(jstr(j, { "ata_security", "string" })));
   if (jget(j, { "smart_support" }))
     add(tr(S_D_SMART_EN), yn(jbool(j, { "smart_support", "available" })) + L" / " + yn(jbool(j, { "smart_support", "enabled" })));
@@ -1007,20 +1141,35 @@ static void fill_details(const Drive & d)
   SendMessageW(lv, WM_SETREDRAW, TRUE, 0);
 }
 
-static void fill_raw(const Drive & d)
+static void fill_raw(const Drive & d, bool keep = false)
 {
+  static std::wstring shown;
   if (d.text.empty() && g_busy && d.read_ok) {
     SetWindowTextW(g_raw, tr(S_RAW_LOADING));
+    shown.clear();
     return;
   }
-  std::wstring t = utf8_to_w(d.text.empty() ? std::string("") : d.text), r;
+  std::wstring t = utf8_to_w(shown_text(d)), r;
   r.reserve(t.size() + t.size() / 20);
   for (size_t i = 0; i < t.size(); i++) {
     if (t[i] == L'\n' && (i == 0 || t[i - 1] != L'\r'))
       r += L'\r';
     r += t[i];
   }
+  if (keep && r == shown)
+    return;                                      // keeps marked text
+  shown = r;
+  const LRESULT line = keep ? SendMessageW(g_raw, EM_GETFIRSTVISIBLELINE, 0, 0) : 0;
+  const bool visible = g_tab_sel == 4;            // WM_SETREDRAW would show a hidden window
+  if (visible)
+    SendMessageW(g_raw, WM_SETREDRAW, FALSE, 0);
   SetWindowTextW(g_raw, r.c_str());
+  if (line > 0)
+    SendMessageW(g_raw, EM_LINESCROLL, 0, line);
+  if (visible) {
+    SendMessageW(g_raw, WM_SETREDRAW, TRUE, 0);
+    InvalidateRect(g_raw, nullptr, TRUE);
+  }
 }
 
 static void update_selftest_controls()
@@ -1043,13 +1192,13 @@ static void update_selftest_controls()
   else if (d && d->selftest.text != StText::None)
     label = selftest_text(d->selftest);
   else if (d && !d->selftest_supported)
-    label = tr(S_ST_NOT_SUPPORTED);
+    label = tr(d->behind_raid() ? S_ST_RAID : S_ST_NOT_SUPPORTED);
   SetWindowTextW(g_st_label, label.c_str());
   SendMessageW(g_st_progress, PBM_SETPOS, run && d->selftest.percent_done >= 0 ? d->selftest.percent_done : 0, 0);
   ShowWindow(g_st_progress, (run && g_st_bar && g_tab_sel == 1) ? SW_SHOW : SW_HIDE);
 }
 
-static void show_selection()
+static void show_selection(bool keep = false)    // keep: the same drive with new values
 {
   InvalidateRect(g_summary, nullptr, FALSE);
   if (g_sel < 0 || g_sel >= (int)g_drives.size()) {
@@ -1060,11 +1209,11 @@ static void show_selection()
     return;
   }
   const Drive & d = *g_drives[g_sel];
-  fill_attributes(d);
-  fill_selftests(d);
-  fill_errlog(d);
-  fill_details(d);
-  fill_raw(d);
+  { KeepView k(g_lv[0], keep); fill_attributes(d); }
+  { KeepView k(g_lv[1], keep); fill_selftests(d); }
+  { KeepView k(g_lv[2], keep); fill_errlog(d); }
+  { KeepView k(g_lv[3], keep); fill_details(d); }
+  fill_raw(d, keep);
   update_selftest_controls();
 }
 
@@ -1083,8 +1232,8 @@ static int summary_height()
 
 static void find_tab_color()
 {
-  g_tab_color = GetSysColor(COLOR_WINDOW);
-  if (HTHEME t = OpenThemeData(g_tab, L"TAB")) {
+  g_tab_color = g_dark ? C_PANEL : GetSysColor(COLOR_WINDOW);
+  if (HTHEME t = g_dark ? nullptr : OpenThemeData(g_tab, L"TAB")) {
     HDC screen = GetDC(nullptr), dc = CreateCompatibleDC(screen);
     HBITMAP bmp = CreateCompatibleBitmap(screen, 40, 40), old = (HBITMAP)SelectObject(dc, bmp);
     RECT r = { 0, 0, 40, 40 };
@@ -1188,7 +1337,7 @@ static void show_tab(int t)
 
 static void apply_texts()
 {
-  const StrId btn[NUM_BTN] = { S_REFRESH, S_SAVE, S_LANGUAGE, S_ABOUT };
+  const StrId btn[NUM_BTN] = { S_REFRESH, S_SAVE, S_OPTIONS, S_LANGUAGE, S_ABOUT };
   for (int i = 0; i < NUM_BTN; i++) {
     SetWindowTextW(g_btn[i], tr(btn[i]));
   }
@@ -1230,6 +1379,9 @@ static void status_found()
     set_status(tr(S_STAT_NONE));
   else {
     std::wstring s = fmt(tr(S_STAT_FOUND), fmt_int((int64_t)g_drives.size()), g_read_time);
+    const auto asleep = std::count_if(g_drives.begin(), g_drives.end(), [](const auto & d) { return d->asleep; });
+    if (asleep)
+      s += L" – " + fmt(tr(S_STAT_ASLEEP), fmt_int(asleep));
     if (!g_demo_dir.empty())
       s = fmt(tr(S_STAT_DEMO), g_demo_dir) + L" – " + s;
     set_status(s);
@@ -1237,12 +1389,127 @@ static void status_found()
 }
 
 // ---------------------------------------------------------------------------
+// Rating changes: event log of Windows, sound
+
+static const wchar_t * const EVENT_SOURCE = L"DriveToolbox";
+static const wchar_t * const RATINGS = L"\\Ratings";      // last rating of every drive that went to the event log
+
+// Tells the Event Viewer where the text comes from. EventCreate.exe is part of Windows and has a
+// message table with "%1" for the IDs 1 to 1000
+static bool register_event_source()
+{
+  HKEY k;
+  if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, (std::wstring(L"SYSTEM\\CurrentControlSet\\Services\\EventLog\\Application\\") + EVENT_SOURCE).c_str(),
+                      0, nullptr, 0, KEY_SET_VALUE, nullptr, &k, nullptr) != ERROR_SUCCESS)
+    return false;
+  static const wchar_t file[] = L"%SystemRoot%\\System32\\EventCreate.exe";
+  const DWORD types = EVENTLOG_ERROR_TYPE | EVENTLOG_WARNING_TYPE | EVENTLOG_INFORMATION_TYPE;
+  bool ok = RegSetValueExW(k, L"EventMessageFile", 0, REG_EXPAND_SZ, (const BYTE *)file, sizeof(file)) == ERROR_SUCCESS &&
+            RegSetValueExW(k, L"TypesSupported", 0, REG_DWORD, (const BYTE *)&types, sizeof(types)) == ERROR_SUCCESS;
+  RegCloseKey(k);
+  return ok;
+}
+
+// Name in the registry: does not show the serial number
+static std::wstring rating_key(const Drive & d)
+{
+  // Some USB adapters have the same serial number for everybody
+  const auto same = std::count_if(g_drives.begin(), g_drives.end(), [&](const auto & o) { return o->model == d.model && o->serial == d.serial; });
+  uint64_t h = 14695981039346656037ull;         // FNV-1a
+  for (unsigned char c : w_to_utf8(d.model + L"|" + d.serial + (d.serial.empty() || same > 1 ? L"|" + utf8_to_w(d.id) : L"")))
+    h = (h ^ c) * 1099511628211ull;
+  wchar_t b[20];
+  swprintf(b, 20, L"%08X%08X", (unsigned)(h >> 32), (unsigned)h);
+  return b;
+}
+
+static void log_rating(const Drive & d)
+{
+  // "Unknown" is mostly a drive that did not answer this once
+  if (!g_eventlog || !g_demo_dir.empty() || d.rating == Health::Unknown)
+    return;
+  const std::wstring key = rating_key(d);
+  const DWORD now = (DWORD)d.rating, before = std::min<DWORD>(load_setting_dword(key.c_str(), 0, RATINGS), 2);
+  if (now == before)
+    return;
+  std::wstring t = d.model + L" – " + d.name_letters() + L"\r\n";
+  if (!d.serial.empty())
+    t += std::wstring(tr(S_SERIAL)) + L": " + shown_serial(d) + L"\r\n";
+  t += fmt(tr(S_EV_CHANGED), health_text((Health)before), health_text(d.rating)) + L"\r\n";
+  for (const auto & f : d.findings)
+    t += L"\r\n- " + f.text;
+  // IDs 100 = good again, 101 = caution, 102 = bad
+  static const WORD type[] = { EVENTLOG_INFORMATION_TYPE, EVENTLOG_WARNING_TYPE, EVENTLOG_ERROR_TYPE };
+  register_event_source();
+  HANDLE h = RegisterEventSourceW(nullptr, EVENT_SOURCE);
+  if (!h)
+    return;
+  const wchar_t * str = t.c_str();
+  // Remembered only if it has been written, otherwise the next refresh tries again
+  if (ReportEventW(h, type[now], 0, 100 + now, nullptr, 1, 0, &str, nullptr))
+    save_setting_dword(key.c_str(), now, RATINGS);
+  DeregisterEventSource(h);
+}
+
+// Remembers the rating of a drive as long as the program runs. Returns true if it is worse than before.
+// A drive that cannot be read any more counts as worse, one that is not there any more does not (USB)
+static bool note_rating(Drive & d)
+{
+  struct Known { std::wstring serial; Health rating; bool only_hot, lost; };
+  static std::map<std::string, Known> known;
+  d.rating = d.health;
+  auto k = known.find(d.id);
+  if (d.asleep) {
+    if (k != known.end())
+      d.rating = k->second.rating;
+    return false;
+  }
+  if (!d.read_ok) {
+    const bool worse = k != known.end() && !k->second.lost;
+    if (worse)
+      k->second.lost = true;
+    return worse;
+  }
+  if (d.health == Health::Unknown)
+    return false;
+  if (k != known.end() && k->second.serial != d.serial)
+    k = known.erase(k), k = known.end();        // another drive with the same name
+  // Good again only if it is some degrees below the limit
+  const bool still_hot = k != known.end() && k->second.only_hot && d.health == Health::Good &&
+                         d.temp_warn > 0 && d.temperature > d.temp_warn - 4;
+  if (still_hot)
+    d.rating = Health::Caution;
+  const bool worse = k != known.end() && (int)d.rating > (int)k->second.rating;
+  known[d.id] = { d.serial, d.rating, d.only_hot || still_hot, false };
+  return worse;
+}
+
+static void alarm()
+{
+  if (g_sound)
+    MessageBeep(MB_ICONWARNING);
+  if (GetForegroundWindow() != g_hwnd) {
+    FLASHWINFO f = { sizeof(f), g_hwnd, FLASHW_ALL | FLASHW_TIMERNOFG, 0, 0 };
+    FlashWindowEx(&f);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Actions
 
-static void refresh()
+static void arm_auto_refresh(UINT ms = 0)       // ms: try again soon
+{
+  if (g_auto_min > 0)
+    SetTimer(g_hwnd, TIMER_AUTO, ms ? ms : g_auto_min * 60000u, nullptr);
+  else
+    KillTimer(g_hwnd, TIMER_AUTO);
+}
+
+static void refresh(bool automatic = false)
 {
   if (g_busy)
     return;
+  arm_auto_refresh();
   if (g_demo_dir.empty() && GetFileAttributesW(g_smartctl.c_str()) == INVALID_FILE_ATTRIBUTES) {
     set_status(fmt(tr(S_STAT_NOSMARTCTL), g_smartctl));
     if (!g_export_file.empty())
@@ -1257,12 +1524,22 @@ static void refresh()
   g_prog_done = g_prog_total = 0;
   g_prog_phase = 1;
   g_prog_name.clear();
+  if (GetFocus() == g_btn[0])
+    SetFocus(g_list);                           // a disabled button must not keep the keyboard
   EnableWindow(g_btn[0], FALSE);
   SetTimer(g_hwnd, TIMER_ANIM, 40, nullptr);
   set_status(tr(S_STAT_SCAN));
   int gen = g_generation;
   HWND hwnd = g_hwnd;
-  std::thread([=] { worker_refresh(hwnd, gen); }).detach();
+  std::set<std::string> dozing;                 // only drives with values that can stay
+  if (automatic)
+    for (auto & d : g_drives)
+      if (d->read_ok && !d->is_nvme())
+        dozing.insert(d->id);
+  g_automatic = automatic;
+  g_read_lang = current_language();
+  const std::set<std::string> skip = automatic ? g_twins : std::set<std::string>();
+  std::thread([=] { worker_refresh(hwnd, gen, dozing, skip); }).detach();
 }
 
 static void do_export(ExportFormat f)
@@ -1303,6 +1580,60 @@ static void do_export(ExportFormat f)
     MessageBoxW(g_hwnd, fmt(tr(S_EXPORT_FAIL), err).c_str(), APP_NAME_W, MB_ICONERROR);
 }
 
+static void save_image()
+{
+  // First the picture, then the question for the file name, which would cover the window
+  RECT rc;
+  GetClientRect(g_hwnd, &rc);
+  RedrawWindow(g_hwnd, nullptr, nullptr, RDW_UPDATENOW | RDW_ALLCHILDREN);
+  HDC dc = GetDCEx(g_hwnd, nullptr, DCX_CACHE), mem = CreateCompatibleDC(dc);    // with the controls in the window
+  HBITMAP bmp = CreateCompatibleBitmap(dc, max(1, (int)rc.right), max(1, (int)rc.bottom));
+  HGDIOBJ old = SelectObject(mem, bmp);
+  BOOL ok = BitBlt(mem, 0, 0, rc.right, rc.bottom, dc, 0, 0, SRCCOPY);
+  SelectObject(mem, old);
+  DeleteDC(mem);
+  ReleaseDC(g_hwnd, dc);
+
+  std::wstring def = std::wstring(L"DriveToolbox_") + computer_name() + L"_" + now_string(true) + L".png";
+  wchar_t file[MAX_PATH * 2];
+  wcscpy_s(file, def.c_str());
+  OPENFILENAMEW ofn = { sizeof(ofn) };
+  ofn.hwndOwner = g_hwnd;
+  ofn.lpstrFilter = L"PNG (*.png)\0*.png\0\0";
+  ofn.lpstrFile = file;
+  ofn.nMaxFile = MAX_PATH * 2;
+  ofn.lpstrDefExt = L"png";
+  ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+  if (!ok || GetSaveFileNameW(&ofn)) {
+    static const CLSID png = { 0x557cf406, 0x1a04, 0x11d3, { 0x9a, 0x73, 0x00, 0x00, 0xf8, 0x1e, 0xf3, 0x2e } };
+    if (ok) {
+      Gdiplus::Bitmap b(bmp, nullptr);
+      ok = b.Save(file, &png, nullptr) == Gdiplus::Ok;
+    }
+    if (ok)
+      set_status(fmt(tr(S_EXPORT_OK), file));
+    else
+      MessageBoxW(g_hwnd, fmt(tr(S_EXPORT_FAIL), file).c_str(), APP_NAME_W, MB_ICONERROR);
+  }
+  DeleteObject(bmp);
+}
+
+static void toggle_eventlog()
+{
+  if (!g_eventlog && !register_event_source()) {
+    MessageBoxW(g_hwnd, tr(S_EV_FAIL), APP_NAME_W, MB_ICONWARNING);
+    return;
+  }
+  g_eventlog = !g_eventlog;
+  save_setting_dword(L"EventLog", g_eventlog);
+  if (g_eventlog) {
+    // What happened while this was off is not known: start again, with the drives that are not good now
+    RegDeleteTreeW(HKEY_CURRENT_USER, (std::wstring(REG_KEY) + RATINGS).c_str());
+    for (auto & d : g_drives)
+      log_rating(*d);
+  }
+}
+
 // Update the drive database of smartctl. Nothing goes over the network without this question
 static void ask_db_update()
 {
@@ -1315,6 +1646,8 @@ static void ask_db_update()
     return;
   g_busy = true;                    // no smartctl may read the database while it is replaced
   g_prog_done = g_prog_total = 0;
+  if (GetFocus() == g_btn[0])
+    SetFocus(g_list);                           // a disabled button must not keep the keyboard
   EnableWindow(g_btn[0], FALSE);
   SetTimer(g_hwnd, TIMER_ANIM, 40, nullptr);
   set_status(tr(S_DB_RUNNING));
@@ -1337,6 +1670,7 @@ static void db_update_done(DbUpdate r, const std::wstring & detail)
                   r == DbUpdate::Signature ? S_DB_E_SIGNATURE : r == DbUpdate::Rejected ? S_DB_E_REJECTED : S_DB_E_WRITE;
   const bool good = r == DbUpdate::Updated || r == DbUpdate::Current;
   MessageBoxW(g_hwnd, fmt(tr(t), detail).c_str(), APP_NAME_W, good ? MB_ICONINFORMATION : MB_ICONWARNING);
+  find_db_arg();
   if (r == DbUpdate::Updated)
     refresh();                      // also saves what is still waiting to be saved
   else if (g_pending_export >= 0) {
@@ -1345,6 +1679,8 @@ static void db_update_done(DbUpdate r, const std::wstring & detail)
     do_export((ExportFormat)f);
   }
 }
+
+static void power_dialog();
 
 static void popup_menu(int btn)
 {
@@ -1357,15 +1693,38 @@ static void popup_menu(int btn)
     if (g_drives.empty())
       for (int i = IDM_SAVE_HTML; i <= IDM_SAVE_CSV; i++)
         EnableMenuItem(m, i, MF_GRAYED);
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(m, MF_STRING, IDM_SAVE_IMAGE, tr(S_SAVE_IMAGE));
   }
   else if (btn == 2) {
+    HMENU a = CreatePopupMenu();
+    int i = 0;
+    for (int min : AUTO_MINUTES) {
+      AppendMenuW(a, MF_STRING | (min == g_auto_min ? MF_CHECKED : 0), IDM_OP_AUTO_FIRST + i++,
+                  min ? fmt(tr(S_OP_MINUTES), fmt_int(min)).c_str() : tr(S_OP_OFF));
+    }
+    AppendMenuW(m, MF_POPUP, (UINT_PTR)a, tr(S_OP_AUTO));       // belongs to m now
+    AppendMenuW(m, MF_STRING | (g_sound ? MF_CHECKED : 0), IDM_OP_SOUND, tr(S_OP_SOUND));
+    AppendMenuW(m, MF_STRING | (g_eventlog ? MF_CHECKED : 0), IDM_OP_EVENTLOG, tr(S_OP_EVENTLOG));
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(m, MF_STRING | (g_hide_serials ? MF_CHECKED : 0), IDM_OP_HIDE, tr(S_OP_HIDE));
+    HMENU t = CreatePopupMenu();
+    const StrId names[] = { S_LANG_AUTO, S_TH_LIGHT, S_TH_DARK };
+    for (int n = TH_AUTO; n <= TH_DARK; n++)
+      AppendMenuW(t, MF_STRING | (n == g_theme ? MF_CHECKED : 0), IDM_OP_THEME_FIRST + n, tr(names[n]));
+    AppendMenuW(m, MF_POPUP, (UINT_PTR)t, tr(S_OP_THEME));
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    const bool power = g_sel >= 0 && g_sel < (int)g_drives.size() && has_power_settings(*g_drives[g_sel]);
+    AppendMenuW(m, MF_STRING | (power ? 0 : MF_GRAYED), IDM_OP_POWER, tr(S_OP_POWER));
+  }
+  else if (btn == 3) {
     int setting = get_language_setting();
-    AppendMenuW(m, MF_STRING, IDM_LANG_AUTO, tr(S_LANG_AUTO));
+    AppendMenuW(m, MF_STRING | (setting < 0 ? MF_CHECKED : 0), IDM_LANG_AUTO, tr(S_LANG_AUTO));
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     for (int i = 0; i < L_COUNT; i++)
       AppendMenuW(m, MF_STRING | (setting == i ? MF_CHECKED : 0), IDM_LANG_FIRST + i, lang_name(i));
   }
-  else if (btn == 3) {
+  else if (btn == 4) {
     AppendMenuW(m, MF_STRING | (g_busy ? MF_GRAYED : 0), IDM_DB_UPDATE, tr(S_DB_MENU));
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, IDM_ABOUT, (std::wstring(tr(S_ABOUT)) + L"…").c_str());
@@ -1378,10 +1737,193 @@ static void popup_menu(int btn)
 }
 
 // ---------------------------------------------------------------------------
+// Dialogs
+
+static void dark_title(HWND h);
+
+static void theme_dialog(HWND dlg)
+{
+  if (!g_dark)
+    return;
+  dark_title(dlg);
+  EnumChildWindows(dlg, [](HWND c, LPARAM) -> BOOL {
+    wchar_t cls[32] = L"";
+    GetClassNameW(c, cls, 32);
+    if (!_wcsicmp(cls, L"Button") || !_wcsicmp(cls, TRACKBAR_CLASSW))
+      SetWindowTheme(c, L"DarkMode_Explorer", nullptr);
+    if (!_wcsicmp(cls, WC_LINK)) {              // links take the colour of dialog_color() then
+      LITEM it = {};
+      it.mask = LIF_ITEMINDEX | LIF_STATE;
+      it.state = it.stateMask = LIS_DEFAULTCOLORS;
+      SendMessageW(c, LM_SETITEM, 0, (LPARAM)&it);
+    }
+    return TRUE;
+  }, 0);
+}
+
+// WM_CTLCOLOR... of a dialog, 0 = as usual
+static INT_PTR dialog_color(UINT msg, WPARAM wp, LPARAM lp)
+{
+  if (!g_dark || (msg != WM_CTLCOLORDLG && msg != WM_CTLCOLORSTATIC && msg != WM_CTLCOLORBTN))
+    return 0;
+  wchar_t cls[32] = L"";
+  GetClassNameW((HWND)lp, cls, 32);
+  SetTextColor((HDC)wp, _wcsicmp(cls, WC_LINK) ? C_TEXT : C_INFO);
+  SetBkColor((HDC)wp, C_PANEL);
+  SetDCBrushColor((HDC)wp, C_PANEL);
+  return (INT_PTR)GetStockObject(DC_BRUSH);     // a control that deletes its brush does no harm this way
+}
+
+// ---------------------------------------------------------------------------
+// APM and AAM of hard disks
+
+struct PowerResult { bool apm, ok; std::wstring msg; json now; };   // now: values read after the change
+struct PowerDlg { std::wstring args, name; json j; bool busy; };
+
+static void power_show(HWND dlg, const PowerDlg & p, bool move_sliders)
+{
+  for (bool apm : { true, false }) {
+    const int b = apm ? IDC_PM_APM : IDC_PM_AAM;
+    const char * key = apm ? "ata_apm" : "ata_aam";
+    const bool has = jget(p.j, { key }) != nullptr;
+    const int level = power_level(p.j, key), best = apm ? -1 : (int)jint(p.j, { key, "recommended_level" });
+    HWND sl = GetDlgItem(dlg, b + PM_SLIDER);
+    if (move_sliders)
+      SendMessageW(sl, TBM_SETPOS, TRUE, level >= 0 ? level : 254);
+    const int pos = (int)SendMessageW(sl, TBM_GETPOS, 0, 0);
+    std::wstring t = has ? power_level_text(apm, level) : tr(S_NA);
+    if (has && pos != level)
+      t += L"\n→ " + power_level_text(apm, pos);
+    else if (has && best >= 128 && best <= 254)
+      t += L"\n" + fmt(tr(S_PM_RECOMMENDED), std::to_wstring(best));
+    if (p.busy && has)
+      t = tr(S_PM_WAIT);
+    SetDlgItemTextW(dlg, b + PM_VALUE, t.c_str());
+    EnableWindow(sl, has && !p.busy);
+    EnableWindow(GetDlgItem(dlg, b + PM_SET), has && !p.busy && pos != level);
+    EnableWindow(GetDlgItem(dlg, b + PM_OFF), has && !p.busy && level >= 0);
+  }
+  EnableWindow(GetDlgItem(dlg, IDCANCEL), !p.busy);
+}
+
+static void power_set(HWND dlg, PowerDlg & p, bool apm, int level)   // level -1 = switch off
+{
+  p.busy = true;
+  SetFocus(dlg);                                // the button is disabled now
+  power_show(dlg, p, false);
+  const std::wstring dev = p.args;
+  std::thread([=] {
+    auto r = new PowerResult{ apm, false, L"", json() };
+    try {
+      std::string out;
+      unsigned code = 0;
+      const std::wstring what = apm ? L"apm," : L"aam,";
+      const bool ran = run_smartctl(L"-s " + what + (level < 0 ? L"off" : std::to_wstring(level)) + L" " + dev, out, code);
+      if (!ran || (code & 0x07)) {
+        const size_t s = out.find("=== START");
+        r->msg = utf8_to_w(s == std::string::npos ? out : out.substr(s)).substr(0, 1000);
+      }
+      // The drive decides what it makes of it, so ask again
+      if (run_smartctl(L"-g aam -g apm -j " + dev, out, code) && !(code & 0x03))
+        r->now = json::parse(strip_to_json(out));
+      r->ok = r->msg.empty() && r->now.is_object() && power_level(r->now, apm ? "ata_apm" : "ata_aam") == level;
+    }
+    catch (...) {}
+    PostMessageW(dlg, WM_APP_POWERDONE, 0, (LPARAM)r);
+  }).detach();
+}
+
+static INT_PTR CALLBACK power_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
+{
+  if (INT_PTR b = dialog_color(msg, wp, lp))
+    return b;
+  PowerDlg * p = (PowerDlg *)GetWindowLongPtrW(dlg, DWLP_USER);
+  switch (msg) {
+    case WM_INITDIALOG: {
+      p = (PowerDlg *)lp;
+      SetWindowLongPtrW(dlg, DWLP_USER, lp);
+      std::wstring title = tr(S_OP_POWER);
+      SetWindowTextW(dlg, title.substr(0, title.size() - 1).c_str());   // without "…"
+      SetDlgItemTextW(dlg, IDC_PM_DRIVE, p->name.c_str());
+      SetDlgItemTextW(dlg, IDC_PM_HINT, tr(S_PM_HINT));
+      SetDlgItemTextW(dlg, IDCANCEL, tr(S_PM_CLOSE));
+      for (bool apm : { true, false }) {
+        const int b = apm ? IDC_PM_APM : IDC_PM_AAM;
+        SetDlgItemTextW(dlg, b + PM_TITLE, tr(apm ? S_APM : S_AAM));
+        SetDlgItemTextW(dlg, b + PM_LEFT, tr(apm ? S_PM_SAVING : S_PM_QUIET));
+        SetDlgItemTextW(dlg, b + PM_RIGHT, tr(S_PM_FAST));
+        SetDlgItemTextW(dlg, b + PM_SET, tr(S_PM_SET));
+        SetDlgItemTextW(dlg, b + PM_OFF, tr(S_PM_DISABLE));
+        SendDlgItemMessageW(dlg, b + PM_SLIDER, TBM_SETRANGE, FALSE, MAKELPARAM(apm ? 1 : 128, 254));
+        SendDlgItemMessageW(dlg, b + PM_SLIDER, TBM_SETPAGESIZE, 0, 16);
+      }
+      theme_dialog(dlg);
+      power_show(dlg, *p, true);
+      return TRUE;
+    }
+    case WM_HSCROLL:
+      power_show(dlg, *p, false);
+      return TRUE;
+    case WM_APP_POWERDONE: {
+      std::unique_ptr<PowerResult> r((PowerResult *)lp);
+      p->busy = false;
+      if (r->now.is_object())
+        for (const char * key : { "ata_apm", "ata_aam" })
+          if (const json * v = jget(r->now, { key }))
+            p->j[key] = *v;
+      power_show(dlg, *p, r->ok);
+      SetFocus(GetDlgItem(dlg, IDCANCEL));
+      if (!r->ok)
+        MessageBoxW(dlg, (std::wstring(tr(S_PM_FAIL)) + (r->msg.empty() ? L"" : L"\n\n" + r->msg)).c_str(), APP_NAME_W, MB_ICONWARNING);
+      return TRUE;
+    }
+    case WM_COMMAND: {
+      const int id = LOWORD(wp);
+      if (id == IDCANCEL && !p->busy)
+        EndDialog(dlg, 0);
+      else if (!p->busy)
+        for (bool apm : { true, false }) {
+          const int b = apm ? IDC_PM_APM : IDC_PM_AAM;
+          if (id == b + PM_SET)
+            power_set(dlg, *p, apm, (int)SendDlgItemMessageW(dlg, b + PM_SLIDER, TBM_GETPOS, 0, 0));
+          else if (id == b + PM_OFF)
+            power_set(dlg, *p, apm, -1);
+        }
+      return TRUE;
+    }
+  }
+  return FALSE;
+}
+
+static void power_dialog()
+{
+  if (g_sel < 0 || g_sel >= (int)g_drives.size())
+    return;
+  if (!g_demo_dir.empty() || g_busy) {
+    MessageBoxW(g_hwnd, tr(g_busy ? S_BUSY : S_DEMO_NO_ACTION), APP_NAME_W, MB_ICONINFORMATION);
+    return;
+  }
+  const Drive & d = *g_drives[g_sel];
+  const std::string dev = d.id;
+  PowerDlg p = { dev_args(d), d.model + L" – " + d.name_letters(), json::object(), false };
+  for (const char * key : { "ata_apm", "ata_aam" })
+    if (const json * v = jget(d.j, { key }))
+      p.j[key] = *v;
+  DialogBoxParamW(g_inst, MAKEINTRESOURCEW(IDD_POWER), g_hwnd, power_proc, (LPARAM)&p);
+  if (Drive * now = find_drive(dev)) {
+    for (auto it = p.j.begin(); it != p.j.end(); ++it)
+      now->j[it.key()] = it.value();
+    show_selection(true);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // About dialog
 
 static INT_PTR CALLBACK about_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
 {
+  if (INT_PTR b = dialog_color(msg, wp, lp))
+    return b;
   switch (msg) {
     case WM_INITDIALOG: {
       SetWindowTextW(dlg, tr(S_ABOUT));
@@ -1400,6 +1942,7 @@ static INT_PTR CALLBACK about_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
       HFONT f = make_font(130, FW_SEMIBOLD);
       SendDlgItemMessageW(dlg, IDC_AB_NAME, WM_SETFONT, (WPARAM)f, TRUE);
       SetPropW(dlg, L"font", f);
+      theme_dialog(dlg);
       return TRUE;
     }
     case WM_NOTIFY: {
@@ -1461,7 +2004,7 @@ static void paint_main(HDC hdc, const RECT & rc)
 
   // Status bar
   RECT st = { 0, rc.bottom - S(STATUS_H), rc.right, rc.bottom };
-  HBRUSH sb = CreateSolidBrush(RGB(0xE2, 0xE8, 0xF0));
+  HBRUSH sb = CreateSolidBrush(C_STATUS);
   FillRect(hdc, &st, sb);
   DeleteObject(sb);
   st.left += S(14);
@@ -1473,7 +2016,7 @@ static void paint_main(HDC hdc, const RECT & rc)
   if (g_busy) {
     int cy = rc.bottom - S(STATUS_H) / 2;
     RECT pb = { rc.right - S(70) - S(180), cy - S(4), rc.right - S(70), cy + S(4) };
-    draw_progress(hdc, pb, g_prog_done, g_prog_total, RGB(0xCB, 0xD5, 0xE1), C_INFO);
+    draw_progress(hdc, pb, g_prog_done, g_prog_total, C_TRACK, C_INFO);
   }
 }
 
@@ -1500,6 +2043,12 @@ static void draw_header_button(const DRAWITEMSTRUCT * di)
   if (drop)
     tr_.right -= S(16);
   draw_text(hdc, t, tr_, g_font_bold, fg, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+  if ((di->itemState & ODS_FOCUS) && !(di->itemState & ODS_NOFOCUSRECT)) {
+    RECT f = { r.left + S(3), r.top + S(3), r.right - S(3), r.bottom - S(3) };
+    HBRUSH fb = CreateSolidBrush(fg);
+    FrameRect(hdc, &f, fb);
+    DeleteObject(fb);
+  }
   if (drop) {
     // Drop-down arrow
     Gdiplus::Graphics g(hdc);
@@ -1660,7 +2209,7 @@ static void paint_summary(HWND hwnd, HDC hdc)
 
   // Health circle: ring with life percentage, health label inside
   fill_circle(hdc, cx, cy, D, health_tint(d->health));
-  ring(hdc, cx, cy, D, S(10), RGB(0xFF, 0xFF, 0xFF), hc, life >= 0 ? life : (d->health == Health::Unknown ? 0 : 100));
+  ring(hdc, cx, cy, D, S(10), C_RING, hc, life >= 0 ? life : (d->health == Health::Unknown ? 0 : 100));
   RECT lab = { cx, cy + D / 2 - S(26), cx + D, cy + D / 2 + S(4) };
   draw_text(hdc, health_label(d->health), lab, g_font_big, health_text_color(d->health), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
   if (life >= 0) {
@@ -1678,7 +2227,7 @@ static void paint_summary(HWND hwnd, HDC hdc)
             DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
   y += S(28);
   struct { StrId k; std::wstring v; } kv[] = {
-    { S_SERIAL, d->serial }, { S_FIRMWARE, d->firmware },
+    { S_SERIAL, shown_serial(*d) }, { S_FIRMWARE, d->firmware },
     { S_DEVICE, d->name_letters() }, { S_FAMILY, d->family } };
   int colw = (right - x) / 2;
   for (int i = 0; i < 4; i++) {
@@ -1895,7 +2444,7 @@ static void paint_splash(HWND hwnd, HDC hdc)
   RECT bar = { S(24), S(162), rc.right - S(24), S(172) };
   draw_progress(hdc, bar, g_prog_done, g_prog_phase == 1 ? g_prog_total : 0, C_BORDER, C_ACCENT);
   // Thin border
-  HBRUSH br = CreateSolidBrush(RGB(0xCB, 0xD5, 0xE1));
+  HBRUSH br = CreateSolidBrush(C_TRACK);
   FrameRect(hdc, &rc, br);
   DeleteObject(br);
 }
@@ -1952,12 +2501,193 @@ static HWND create_splash(HINSTANCE inst)
 // ---------------------------------------------------------------------------
 // Main window
 
+// ---------------------------------------------------------------------------
+// Dark mode. What Windows does not offer for a control is drawn here
+
+static bool system_dark()
+{
+  HIGHCONTRASTW hc = { sizeof(hc), 0, nullptr };
+  if (SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0) && (hc.dwFlags & HCF_HIGHCONTRASTON))
+    return false;
+  DWORD v = 1, sz = sizeof(v);
+  RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"AppsUseLightTheme",
+               RRF_RT_REG_DWORD, nullptr, &v, &sz);
+  return v == 0;
+}
+
+static void dark_title(HWND h)
+{
+  BOOL on = g_dark;
+  if (FAILED(DwmSetWindowAttribute(h, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &on, sizeof(on))))
+    DwmSetWindowAttribute(h, 19 /* the same before Windows 10 20H1 */, &on, sizeof(on));
+}
+
+// Dark popup menus. Windows has no documented function for that; without it the menus just stay light
+static void dark_menus()
+{
+  static HMODULE ux = LoadLibraryExW(L"uxtheme.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+  typedef LONG (WINAPI * GetVersionFn)(OSVERSIONINFOW *);
+  static auto version = (GetVersionFn)(void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion");
+  OSVERSIONINFOW v = {};
+  v.dwOSVersionInfoSize = sizeof(v);
+  if (!ux || !version || version(&v) || v.dwBuildNumber < 18362)      // Windows 10 1903
+    return;
+  static auto mode = (int (WINAPI *)(int))(void *)GetProcAddress(ux, MAKEINTRESOURCEA(135));    // SetPreferredAppMode
+  static auto flush = (void (WINAPI *)())(void *)GetProcAddress(ux, MAKEINTRESOURCEA(136));     // FlushMenuThemes
+  if (mode && flush) {
+    mode(g_dark ? 2 : 3);                       // ForceDark, ForceLight
+    flush();
+  }
+}
+
+// Table header: the parts of Windows have dark text even on a dark background
+static LRESULT CALLBACK lv_subclass(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR)
+{
+  if (msg == WM_NOTIFY && g_dark && ((NMHDR *)lp)->code == NM_CUSTOMDRAW && ((NMHDR *)lp)->hwndFrom == ListView_GetHeader(h)) {
+    NMCUSTOMDRAW * cd = (NMCUSTOMDRAW *)lp;
+    HWND hd = cd->hdr.hwndFrom;
+    HBRUSH bg = CreateSolidBrush(C_TILE), line = CreateSolidBrush(C_BORDER);
+    LRESULT res = CDRF_DODEFAULT;
+    if (cd->dwDrawStage == CDDS_PREPAINT)
+      res = CDRF_NOTIFYITEMDRAW | CDRF_NOTIFYPOSTPAINT;
+    else if (cd->dwDrawStage == CDDS_ITEMPREPAINT) {
+      RECT r = cd->rc;
+      FillRect(cd->hdc, &r, bg);
+      RECT s = { r.right - 1, r.top + S(4), r.right, r.bottom - S(4) };
+      FillRect(cd->hdc, &s, line);
+      wchar_t t[128] = L"";
+      HDITEMW it = {};
+      it.mask = HDI_TEXT | HDI_FORMAT;
+      it.pszText = t;
+      it.cchTextMax = 128;
+      Header_GetItem(hd, (int)cd->dwItemSpec, &it);
+      r.left += S(6);
+      r.right -= S(6);
+      draw_text(cd->hdc, t, r, g_font, C_TEXT, ((it.fmt & HDF_JUSTIFYMASK) == HDF_RIGHT ? DT_RIGHT : DT_LEFT) | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+      res = CDRF_SKIPDEFAULT;
+    }
+    else if (cd->dwDrawStage == CDDS_POSTPAINT) {
+      RECT all, last = {};                      // right of the last column
+      GetClientRect(hd, &all);
+      const int n = Header_GetItemCount(hd);
+      if (n > 0)
+        Header_GetItemRect(hd, n - 1, &last);
+      all.left = last.right;
+      if (all.right > all.left)
+        FillRect(cd->hdc, &all, bg);
+    }
+    DeleteObject(bg);
+    DeleteObject(line);
+    return res;
+  }
+  return DefSubclassProc(h, msg, wp, lp);
+}
+
+// Tabs: Windows has no dark ones
+static LRESULT CALLBACK tab_subclass(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR)
+{
+  if (!g_dark)
+    return DefSubclassProc(h, msg, wp, lp);
+  if (msg == WM_ERASEBKGND)
+    return 1;
+  if (msg == WM_SETFOCUS || msg == WM_KILLFOCUS || msg == WM_UPDATEUISTATE) {
+    LRESULT r = DefSubclassProc(h, msg, wp, lp);
+    InvalidateRect(h, nullptr, FALSE);
+    return r;
+  }
+  if (msg != WM_PAINT)
+    return DefSubclassProc(h, msg, wp, lp);
+  PAINTSTRUCT ps;
+  HDC hdc = BeginPaint(h, &ps);
+  RECT rc, body;
+  GetClientRect(h, &rc);
+  HBRUSH bg = CreateSolidBrush(C_BG), panel = CreateSolidBrush(C_PANEL), tile = CreateSolidBrush(C_TILE), line = CreateSolidBrush(C_BORDER),
+         accent = CreateSolidBrush(C_ACCENT);
+  FillRect(hdc, &rc, bg);
+  body = rc;
+  RECT first;
+  if (TabCtrl_GetItemRect(h, 0, &first))
+    body.top = first.bottom;
+  FillRect(hdc, &body, panel);
+  FrameRect(hdc, &body, line);
+  const int sel = TabCtrl_GetCurSel(h);
+  for (int i = 0; i < TabCtrl_GetItemCount(h); i++) {
+    RECT r;
+    if (!TabCtrl_GetItemRect(h, i, &r))
+      continue;
+    wchar_t t[128] = L"";
+    TCITEMW it = {};
+    it.mask = TCIF_TEXT;
+    it.pszText = t;
+    it.cchTextMax = 128;
+    TabCtrl_GetItem(h, i, &it);
+    RECT edge = r;
+    edge.bottom += 1;
+    FillRect(hdc, &edge, line);
+    RECT in = { r.left + 1, r.top + 1, r.right - 1, i == sel ? r.bottom + 1 : r.bottom };
+    FillRect(hdc, &in, i == sel ? panel : tile);
+    if (i == sel) {
+      RECT a = { r.left, r.top, r.right, r.top + S(2) };
+      FillRect(hdc, &a, accent);
+    }
+    draw_text(hdc, t, r, g_font, i == sel ? C_TEXT : C_TEXT2, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    if (i == sel && GetFocus() == h && !(SendMessageW(h, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS)) {
+      RECT f = { r.left + S(3), r.top + S(4), r.right - S(3), r.bottom - S(2) };
+      SetTextColor(hdc, C_TEXT);
+      SetBkColor(hdc, C_PANEL);
+      DrawFocusRect(hdc, &f);
+    }
+  }
+  for (HBRUSH b : { bg, panel, tile, line, accent })
+    DeleteObject(b);
+  EndPaint(h, &ps);
+  return 0;
+}
+
+static void apply_theme()
+{
+  set_palette(g_theme == TH_DARK || (g_theme == TH_AUTO && system_dark()));
+  for (HBRUSH * b : { &g_br_bg, &g_br_panel })
+    if (*b)
+      DeleteObject(*b);
+  g_br_bg = CreateSolidBrush(C_BG);
+  g_br_panel = CreateSolidBrush(C_PANEL);
+  dark_menus();
+  dark_title(g_hwnd);
+  const wchar_t * theme = g_dark ? L"DarkMode_Explorer" : L"Explorer";
+  for (HWND lv : g_lv) {
+    SetWindowTheme(lv, theme, nullptr);
+    ListView_SetBkColor(lv, g_dark ? C_PANEL : GetSysColor(COLOR_WINDOW));
+    ListView_SetTextBkColor(lv, g_dark ? C_PANEL : GetSysColor(COLOR_WINDOW));
+    ListView_SetTextColor(lv, g_dark ? C_TEXT : GetSysColor(COLOR_WINDOWTEXT));
+  }
+  SetWindowTheme(g_list, theme, nullptr);
+  SetWindowTheme(g_raw, theme, nullptr);
+  SetWindowLongPtrW(g_raw, GWL_EXSTYLE, g_dark ? 0 : WS_EX_CLIENTEDGE);
+  SetWindowPos(g_raw, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+  SetWindowTheme(g_tip, theme, nullptr);
+  for (HWND b : g_st_btn)
+    SetWindowTheme(b, theme, nullptr);
+  // The bar has its own colours only without a theme
+  SetWindowTheme(g_st_progress, g_dark ? L"" : nullptr, g_dark ? L"" : nullptr);
+  SendMessageW(g_st_progress, PBM_SETBARCOLOR, 0, g_dark ? C_INFO : CLR_DEFAULT);
+  SendMessageW(g_st_progress, PBM_SETBKCOLOR, 0, g_dark ? C_BORDER : CLR_DEFAULT);
+  find_tab_color();
+}
+
+// The Tab key leaves the raw output instead of being swallowed, and its text is not marked then
+static LRESULT CALLBACK raw_subclass(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR)
+{
+  const LRESULT r = DefSubclassProc(h, msg, wp, lp);
+  return msg == WM_GETDLGCODE ? r & ~(LRESULT)(DLGC_WANTALLKEYS | DLGC_WANTTAB | DLGC_HASSETSEL) : r;
+}
+
 static HWND make_lv(HWND parent, int id)
 {
-  HWND lv = CreateWindowExW(0, WC_LISTVIEWW, L"", WS_CHILD | WS_CLIPSIBLINGS | LVS_REPORT | LVS_SHOWSELALWAYS | LVS_SINGLESEL,
+  HWND lv = CreateWindowExW(0, WC_LISTVIEWW, L"", WS_CHILD | WS_TABSTOP | WS_CLIPSIBLINGS | LVS_REPORT | LVS_SHOWSELALWAYS | LVS_SINGLESEL,
                             0, 0, 10, 10, parent, (HMENU)(INT_PTR)id, g_inst, nullptr);
   ListView_SetExtendedListViewStyle(lv, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_LABELTIP);
-  SetWindowTheme(lv, L"Explorer", nullptr);
+  SetWindowSubclass(lv, lv_subclass, 0, 0);
   return lv;
 }
 
@@ -1978,14 +2708,12 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
       g_hwnd = hwnd;
       g_dpi = g_demo_dpi > 0 ? g_demo_dpi : (int)GetDpiForWindow(hwnd);
       create_fonts();
-      g_br_bg = CreateSolidBrush(C_BG);
-      g_br_panel = CreateSolidBrush(C_PANEL);
       for (int i = 0; i < NUM_BTN; i++) {
-        g_btn[i] = CreateWindowExW(0, L"BUTTON", L"", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, 0, 0, 10, 10, hwnd,
+        g_btn[i] = CreateWindowExW(0, L"BUTTON", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, 0, 0, 10, 10, hwnd,
                                    (HMENU)(INT_PTR)(IDC_BTN_REFRESH + i), g_inst, nullptr);
         SetWindowSubclass(g_btn[i], btn_subclass, i, 0);
       }
-      g_list = CreateWindowExW(0, L"LISTBOX", L"", WS_CHILD | WS_VISIBLE | WS_VSCROLL | LBS_OWNERDRAWFIXED | LBS_NOTIFY |
+      g_list = CreateWindowExW(0, L"LISTBOX", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | LBS_OWNERDRAWFIXED | LBS_NOTIFY |
                                LBS_NOINTEGRALHEIGHT, 0, 0, 10, 10, hwnd, (HMENU)IDC_LIST, g_inst, nullptr);
       SetWindowSubclass(g_list, list_subclass, 0, 0);
       g_tip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP,
@@ -2002,7 +2730,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         SendMessageW(g_tip, TTM_SETDELAYTIME, TTDT_AUTOPOP, 15000);
       }
       g_summary = CreateWindowExW(0, L"DTBSummary", L"", WS_CHILD | WS_VISIBLE, 0, 0, 10, 10, hwnd, (HMENU)IDC_SUMMARY, g_inst, nullptr);
-      g_tab = CreateWindowExW(0, WC_TABCONTROLW, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, 0, 10, 10, hwnd, (HMENU)IDC_TAB, g_inst, nullptr);
+      g_tab = CreateWindowExW(0, WC_TABCONTROLW, L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_CLIPSIBLINGS, 0, 0, 10, 10, hwnd, (HMENU)IDC_TAB, g_inst, nullptr);
       for (int i = 0; i < 5; i++) {
         TCITEMW ti = {};
         ti.mask = TCIF_TEXT;
@@ -2011,15 +2739,17 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
       }
       for (int i = 0; i < 4; i++)
         g_lv[i] = make_lv(hwnd, IDC_LV_ATTR + i);
-      g_raw = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_CLIPSIBLINGS | WS_VSCROLL | WS_HSCROLL | ES_MULTILINE | ES_READONLY |
+      g_raw = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_TABSTOP | WS_CLIPSIBLINGS | WS_VSCROLL | WS_HSCROLL | ES_MULTILINE | ES_READONLY |
                               ES_AUTOHSCROLL | ES_AUTOVSCROLL, 0, 0, 10, 10, hwnd, (HMENU)IDC_RAW, g_inst, nullptr);
       SendMessageW(g_raw, EM_SETLIMITTEXT, 0, 0);
+      SetWindowSubclass(g_raw, raw_subclass, 0, 0);
       for (int i = 0; i < 3; i++)
-        g_st_btn[i] = CreateWindowExW(0, L"BUTTON", L"", WS_CHILD | WS_CLIPSIBLINGS | BS_PUSHBUTTON, 0, 0, 10, 10, hwnd,
+        g_st_btn[i] = CreateWindowExW(0, L"BUTTON", L"", WS_CHILD | WS_CLIPSIBLINGS | WS_TABSTOP | BS_PUSHBUTTON, 0, 0, 10, 10, hwnd,
                                       (HMENU)(INT_PTR)(IDC_ST_SHORT + i), g_inst, nullptr);
       g_st_label = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_CLIPSIBLINGS | SS_LEFT | SS_ENDELLIPSIS, 0, 0, 10, 10, hwnd, (HMENU)IDC_ST_LABEL, g_inst, nullptr);
       g_st_progress = CreateWindowExW(0, PROGRESS_CLASSW, L"", WS_CHILD | WS_CLIPSIBLINGS, 0, 0, 10, 10, hwnd, (HMENU)IDC_ST_PROGRESS, g_inst, nullptr);
-      find_tab_color();
+      SetWindowSubclass(g_tab, tab_subclass, 0, 0);
+      apply_theme();
       // Z order: tab control below its pages
       SetWindowPos(g_tab, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
       set_fonts();
@@ -2027,6 +2757,19 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
       show_tab(0);
       return 0;
     }
+    case WM_SETTINGCHANGE:
+      // Windows sends this several times
+      if (g_theme == TH_AUTO && lp && !wcscmp((LPCWSTR)lp, L"ImmersiveColorSet") && system_dark() != g_dark) {
+        apply_theme();
+        layout();
+        show_selection(true);
+      }
+      break;
+    case WM_SYSCOLORCHANGE:
+      apply_theme();
+      layout();
+      show_selection(true);
+      return 0;
     case WM_THEMECHANGED:
       find_tab_color();
       layout();
@@ -2071,15 +2814,19 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     }
     case WM_CTLCOLORLISTBOX:
       return (LRESULT)g_br_bg;
+    case WM_CTLCOLORBTN:
+      if (g_dark)
+        return (LRESULT)g_br_tab;                // corners of the buttons
+      break;
     case WM_CTLCOLORSTATIC: {
       HDC dc = (HDC)wp;
-      SetBkColor(dc, GetSysColor(COLOR_WINDOW));
-      SetTextColor(dc, C_TEXT);
+      SetBkColor(dc, g_dark ? C_PANEL : GetSysColor(COLOR_WINDOW));
+      SetTextColor(dc, g_dark ? C_TEXT : GetSysColor(COLOR_WINDOWTEXT));
       if ((HWND)lp == g_st_label) {
         SetBkColor(dc, g_tab_color);
         return (LRESULT)g_br_tab;
       }
-      return (LRESULT)GetSysColorBrush(COLOR_WINDOW);
+      return (LRESULT)(g_dark ? g_br_panel : GetSysColorBrush(COLOR_WINDOW));
     }
     case WM_MEASUREITEM: {
       MEASUREITEMSTRUCT * mi = (MEASUREITEMSTRUCT *)lp;
@@ -2137,8 +2884,23 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
       switch (id) {
         case IDC_BTN_REFRESH: refresh(); break;
         case IDC_BTN_SAVE: popup_menu(1); break;
-        case IDC_BTN_LANG: popup_menu(2); break;
-        case IDC_BTN_ABOUT: popup_menu(3); break;
+        case IDC_BTN_OPTIONS: popup_menu(2); break;
+        case IDC_BTN_LANG: popup_menu(3); break;
+        case IDC_BTN_ABOUT: popup_menu(4); break;
+        case IDM_SAVE_IMAGE: save_image(); break;
+        case IDM_OP_SOUND:
+          g_sound = !g_sound;
+          save_setting_dword(L"Sound", g_sound);
+          if (g_sound)
+            MessageBeep(MB_ICONWARNING);         // this is what it sounds like
+          break;
+        case IDM_OP_EVENTLOG: toggle_eventlog(); break;
+        case IDM_OP_POWER: power_dialog(); break;
+        case IDM_OP_HIDE:
+          g_hide_serials = !g_hide_serials;
+          save_setting_dword(L"HideSerials", g_hide_serials);
+          show_selection(true);
+          break;
         case IDM_DB_UPDATE: ask_db_update(); break;
         case IDM_ABOUT: DialogBoxParamW(g_inst, MAKEINTRESOURCEW(IDD_ABOUT), hwnd, about_proc, 0); break;
         case IDM_SAVE_HTML: do_export(ExportFormat::Html); break;
@@ -2149,7 +2911,19 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case IDC_ST_LONG:  start_selftest(1); break;
         case IDC_ST_ABORT: start_selftest(2); break;
         default:
-          if (id == IDM_LANG_AUTO || (id >= IDM_LANG_FIRST && id < IDM_LANG_FIRST + L_COUNT)) {
+          if (id >= IDM_OP_AUTO_FIRST && id < IDM_OP_AUTO_FIRST + (int)std::size(AUTO_MINUTES)) {
+            g_auto_min = AUTO_MINUTES[id - IDM_OP_AUTO_FIRST];
+            save_setting_dword(L"AutoRefresh", (DWORD)g_auto_min);
+            arm_auto_refresh();
+          }
+          else if (id >= IDM_OP_THEME_FIRST && id <= IDM_OP_THEME_FIRST + TH_DARK) {
+            g_theme = id - IDM_OP_THEME_FIRST;
+            save_setting_dword(L"Theme", (DWORD)g_theme);
+            apply_theme();
+            layout();
+            show_selection(true);
+          }
+          else if (id == IDM_LANG_AUTO || (id >= IDM_LANG_FIRST && id < IDM_LANG_FIRST + L_COUNT)) {
             int l = id == IDM_LANG_AUTO ? -1 : id - IDM_LANG_FIRST;
             set_language(l);
             save_setting_dword(L"Language", (DWORD)l);
@@ -2183,24 +2957,45 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
       if ((int)wp != g_generation)
         return 0;
       // Remember the selected drive to select it again after a refresh
-      std::string sel_dev = (g_sel >= 0 && g_sel < (int)g_drives.size()) ? g_drives[g_sel]->dev_name : "";
+      std::string sel_dev = (g_sel >= 0 && g_sel < (int)g_drives.size()) ? g_drives[g_sel]->id : "";
       // The state of a self-test is newer than the data that has just been read
       std::map<std::pair<std::string, std::wstring>, SelfTestState> tests;
       for (auto & d : g_drives)
         if (d->selftest.active())
-          tests[{ d->dev_name, d->serial }] = d->selftest;
+          tests[{ d->id, d->serial }] = d->selftest;
+      DriveList last = std::move(g_drives);
       g_drives.clear();
-      std::map<std::wstring, bool> serials;     // value: found on the second way (CSMI, NVMe miniport)
+      bool worse = false;
+      if (!g_automatic)
+        g_twins.clear();
+      std::map<std::wstring, bool> serials;     // value: found on the second way (CSMI, NVMe miniport, RAID controller)
       for (auto & d : *list) {
+        auto o = std::find_if(last.begin(), last.end(), [&](const auto & l) {
+          return d && l && l->id == d->id && (d->asleep || l->serial == d->serial); });
+        if (o != last.end()) {
+          if (d->asleep) {                       // the old values stay
+            d = std::move(*o);
+            d->asleep = true;
+          }
+          else {
+            if (d->read_ok && d->text.empty())   // until the new text is there
+              d->text = (*o)->text;
+          }
+        }
+        if (d && !d->asleep && g_read_lang != current_language())
+          analyze_drive(*d);                     // texts in the language chosen meanwhile
         if (!d || (g_demo_dir.empty() && is_card_reader_slot(*d)) || is_optical_drive(*d))
           continue;
         // The same drive may be reported twice: /dev/sda and /dev/csmi0,0 or /dev/nvme0. In all other cases these are two
         // drives, even with the same serial number: some USB adapters have the same one for everybody
         if (!d->serial.empty()) {
-          const bool csmi = d->dev_name.find("csmi") != std::string::npos || d->dev_name.find("nvme") != std::string::npos;
+          const bool csmi = d->dev_name.find("csmi") != std::string::npos || d->dev_name.find("nvme") != std::string::npos ||
+                            d->behind_raid();
           auto r = serials.insert({ d->serial + L"|" + d->model, csmi });
-          if (!r.second && csmi != r.first->second)
+          if (!r.second && csmi != r.first->second) {
+            g_twins.insert(d->id);
             continue;
+          }
         }
         if (g_smartctl_version.empty()) {
           std::string vi = jstr(d->j, { "smartctl", "version_info" });
@@ -2209,22 +3004,30 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
           if (!vi.empty())
             g_smartctl_version = utf8_to_w(vi + (date.empty() ? "" : " (" + date + (rev.empty() ? "" : ", " + rev) + ")"));
         }
-        auto st = tests.find({ d->dev_name, d->serial });
+        auto st = tests.find({ d->id, d->serial });
         if (st == tests.end() && d->serial.empty())       // no answer this time
-          st = std::find_if(tests.begin(), tests.end(), [&](const auto & t) { return t.first.first == d->dev_name; });
+          st = std::find_if(tests.begin(), tests.end(), [&](const auto & t) { return t.first.first == d->id; });
         if (st != tests.end())
           d->selftest = st->second;
+        worse |= note_rating(*d);
         g_drives.push_back(std::move(d));
       }
+      for (auto & d : g_drives)
+        log_rating(*d);
+      const LRESULT list_top = SendMessageW(g_list, LB_GETTOPINDEX, 0, 0);
       SendMessageW(g_list, WM_SETREDRAW, FALSE, 0);
       SendMessageW(g_list, LB_RESETCONTENT, 0, 0);
       for (size_t i = 0; i < g_drives.size(); i++)
         SendMessageW(g_list, LB_ADDSTRING, 0, (LPARAM)L"");
       g_sel = g_drives.empty() ? -1 : 0;
+      bool same = false;
       for (size_t i = 0; i < g_drives.size(); i++)
-        if (!sel_dev.empty() && g_drives[i]->dev_name == sel_dev)
+        if (!sel_dev.empty() && g_drives[i]->id == sel_dev) {
           g_sel = (int)i;
+          same = true;
+        }
       SendMessageW(g_list, LB_SETCURSEL, g_sel, 0);
+      SendMessageW(g_list, LB_SETTOPINDEX, list_top, 0);
       SendMessageW(g_list, WM_SETREDRAW, TRUE, 0);
       InvalidateRect(g_list, nullptr, TRUE);
       if (!g_demo_dir.empty() && g_demo_select > 0 && g_demo_select < (int)g_drives.size()) {
@@ -2232,7 +3035,9 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         SendMessageW(g_list, LB_SETCURSEL, g_sel, 0);
       }
       layout();
-      show_selection();
+      show_selection(same);
+      if (worse)
+        alarm();
       if (!g_demo_dir.empty() && g_demo_tab > 0 && g_demo_tab < 5) {
         TabCtrl_SetCurSel(g_tab, g_demo_tab);
         show_tab(g_demo_tab);
@@ -2251,6 +3056,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
           else
             ShowWindow(hwnd, SW_SHOWNORMAL);
           SetForegroundWindow(hwnd);
+          SetFocus(g_list);
         }
         DestroyWindow(g_splash);
         g_splash = nullptr;
@@ -2262,10 +3068,10 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
       if ((int)wp != g_generation)
         return 0;
       for (size_t i = 0; i < g_drives.size(); i++) {
-        if (g_drives[i]->dev_name == r->dev && g_drives[i]->dev_type == r->type) {
+        if (g_drives[i]->id == r->id) {
           g_drives[i]->text = std::move(r->text);
           if ((int)i == g_sel)
-            fill_raw(*g_drives[i]);
+            fill_raw(*g_drives[i], true);
           break;
         }
       }
@@ -2288,7 +3094,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
       if (lp)
         set_status(tr(S_STAT_SCANFAIL));
       if (g_sel >= 0 && g_sel < (int)g_drives.size())
-        fill_raw(*g_drives[g_sel]);
+        fill_raw(*g_drives[g_sel], true);
       if (!g_export_file.empty() && lp) {
         PostQuitMessage(1);
         return 0;
@@ -2357,6 +3163,13 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         set_poll_timer();
         poll_selftests();
       }
+      else if (wp == TIMER_AUTO) {
+        // Not while a dialog is open (it may work with the drives shown) or the drives are being read
+        if (g_busy || !IsWindowEnabled(hwnd))
+          arm_auto_refresh(10000);
+        else
+          refresh(true);
+      }
       else if (wp == TIMER_ANIM) {
         g_anim++;
         RECT rc;
@@ -2388,7 +3201,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
       std::unique_ptr<Drive> nd((Drive *)lp);
       std::wstring not_run;                      // drive that did not run the test
       for (auto & d : g_drives) {
-        if (d->dev_name != nd->dev_name)
+        if (d->id != nd->id)
           continue;
         SelfTestState st = d->selftest;
         const bool over = st.rereading;
@@ -2397,8 +3210,13 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
           selftest_adopt(st, selftest_snap(nd->j));
         nd->selftest = st;
         // Without an answer the old data is better than nothing
-        if (nd->read_ok)
+        if (nd->read_ok) {
           d = std::move(nd);
+          const bool worse = note_rating(*d);
+          log_rating(*d);
+          if (worse)
+            alarm();
+        }
         else
           d->selftest = st;
         set_status(d->name() + L": " + selftest_text(st));
@@ -2443,6 +3261,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int show)
       g_demo_dir = argv[++i];
     else if (!wcscmp(argv[i], L"--export") && i + 1 < argc)
       g_export_file = argv[++i];
+    else if (!wcscmp(argv[i], L"--hide-serials"))
+      g_cli_hide = true;
+    else if (!wcscmp(argv[i], L"--eventlog"))
+      g_cli_eventlog = true;
     else if (!wcscmp(argv[i], L"--update-drivedb"))
       db_update = true;
     else if (!wcscmp(argv[i], L"--demo-delay") && i + 1 < argc)
@@ -2469,8 +3291,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int show)
   }
 
   load_settings();
+  find_db_arg();
 
-  INITCOMMONCONTROLSEX icc = { sizeof(icc), ICC_LISTVIEW_CLASSES | ICC_TAB_CLASSES | ICC_PROGRESS_CLASS | ICC_LINK_CLASS | ICC_STANDARD_CLASSES };
+  INITCOMMONCONTROLSEX icc = { sizeof(icc), ICC_LISTVIEW_CLASSES | ICC_TAB_CLASSES | ICC_PROGRESS_CLASS | ICC_LINK_CLASS | ICC_BAR_CLASSES | ICC_STANDARD_CLASSES };
   InitCommonControlsEx(&icc);
   Gdiplus::GdiplusStartupInput gsi;
   Gdiplus::GdiplusStartup(&g_gdiplus_token, &gsi, nullptr);
@@ -2498,7 +3321,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int show)
                               CW_USEDEFAULT, CW_USEDEFAULT, MulDiv(1200, dpi, 96), MulDiv(800, dpi, 96),
                               nullptr, nullptr, inst, nullptr);
   (void)show;
-  (void)hwnd;
   // The main window stays hidden until the drives have been read (WM_APP_PHASE1);
   // until then the start dialog shows the progress.
   g_splash = create_splash(inst);
@@ -2506,6 +3328,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int show)
 
   MSG m;
   while (GetMessageW(&m, nullptr, 0, 0)) {
+    if (!g_splash && IsDialogMessageW(hwnd, &m))     // Tab, Space and arrow keys
+      continue;
     TranslateMessage(&m);
     DispatchMessageW(&m);
   }

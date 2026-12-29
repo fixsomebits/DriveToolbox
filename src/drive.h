@@ -27,6 +27,7 @@ struct Drive {
   std::string dev_name;     // e.g. /dev/sda
   std::string dev_type;     // e.g. ata, nvme, sat, sntjmicron
   std::string protocol;     // ATA, NVMe, SCSI
+  std::string id;           // identifies the drive as long as the program runs: drives behind a RAID controller share dev_name
 
   // smartctl output
   json        j;            // smartctl -x -j
@@ -47,6 +48,7 @@ struct Drive {
   int      bus = -1;                            // STORAGE_BUS_TYPE reported by Windows, -1 = unknown
   int      disk_no = -1;                        // number in the Disk Management of Windows, -1 = unknown
   std::wstring letters;                         // drive letters, e.g. "C:, D:"
+  bool     asleep = false;                      // in standby: not read again, these are older values
   bool     no_medium = false;                   // empty card reader slot
   bool     selftest_supported = false;
   bool     selftest_no_log = false;   // ATA: tests are said to be supported, but there is no log of them
@@ -54,11 +56,15 @@ struct Drive {
 
   Health   health = Health::Unknown;
   std::vector<Finding> findings;
+  bool     only_hot = false;            // the temperature is the only reason for "Caution"
+  Health   rating = Health::Unknown;    // health without going back and forth at the temperature limit, for alarm and event log
 
   SelfTestState selftest;
 
   // Helpers
   bool is_nvme() const { return protocol == "NVMe"; }
+  bool behind_raid() const { return !raid_name().empty(); }
+  std::wstring raid_name() const;       // "MegaRAID 1:8" (SCSI port:number of the drive), empty if not behind a RAID controller
   bool is_ata()  const { return protocol == "ATA"; }
   std::wstring name() const;            // "Disk 0", or the name used by smartctl if Windows does not know it
   std::wstring name_letters() const;    // "Disk 0 (C:, D:)"
@@ -87,7 +93,11 @@ std::string  w_to_utf8(const std::wstring & s);
 // Number of events of an ATA attribute (sectors, errors), -1 if this attribute does not count them
 int64_t attr_count(const json & attr);
 
-// All entries of the self-test log as text, to compare them
+// Serial numbers and other unique IDs (WWN, EUI-64) are hidden in everything that is shown or saved
+extern bool g_hide_serials;
+std::wstring shown_serial(const Drive & d);
+std::string  shown_text(const Drive & d);     // d.text
+json         shown_json(const Drive & d);     // d.j
 
 // JSON helpers (no exceptions for missing keys)
 const json * jget(const json & j, std::initializer_list<const char *> path);

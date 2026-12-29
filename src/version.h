@@ -5,9 +5,9 @@
 #pragma once
 
 #define APP_VER_MAJOR 1
-#define APP_VER_MINOR 2
-#define APP_VER_PATCH 12
-#define APP_VERSION   "1.2.12"
-#define APP_VERSION_W L"1.2.12"
+#define APP_VER_MINOR 5
+#define APP_VER_PATCH 0
+#define APP_VERSION   "1.5.0"
+#define APP_VERSION_W L"1.5.0"
 #define APP_NAME_W    L"DriveToolbox"
 #define APP_REPO_URL  L"https://github.com/fixsomebits/DriveToolbox"

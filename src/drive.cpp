@@ -16,6 +16,7 @@
 
 #include <windows.h>
 #include <algorithm>
+#include <cstring>
 #include "drive.h"
 #include "lang.h"
 #include "util.h"
@@ -90,8 +91,22 @@ static std::wstring trim(const std::wstring & s)
   return (a == std::wstring::npos) ? L"" : s.substr(a, b - a + 1);
 }
 
+std::wstring Drive::raid_name() const
+{
+  static const struct { const char * type; const wchar_t * name; } types[] = { { "megaraid,", L"MegaRAID" }, { "vroc,", L"VROC" } };
+  for (const auto & t : types) {
+    const size_t p = dev_type.find(t.type);       // "megaraid,8" or "sat+megaraid,8"
+    if (p == std::string::npos || dev_name.compare(0, 9, "/dev/bus/"))
+      continue;
+    return std::wstring(t.name) + L" " + utf8_to_w(dev_name.substr(9) + ":" + dev_type.substr(p + strlen(t.type)));
+  }
+  return L"";
+}
+
 std::wstring Drive::name() const
 {
+  if (behind_raid())
+    return raid_name();
   return disk_no >= 0 ? fmt(tr(S_DISK), std::to_wstring(disk_no)) : utf8_to_w(dev_name);
 }
 
@@ -184,7 +199,7 @@ static void extract(Drive & d)
   if (!type.empty())
     d.dev_type = type;
   // "sat" is mostly a SATA drive in a USB adapter, but RAID and SAS controllers use it as well. Ask Windows
-  bool sat = d.dev_type.compare(0, 3, "sat") == 0 && (d.bus < 0 || d.bus == BusTypeUsb || d.bus == BusTypeUnknown);
+  bool sat = d.dev_type.compare(0, 3, "sat") == 0 && !d.behind_raid() && (d.bus < 0 || d.bus == BusTypeUsb || d.bus == BusTypeUnknown);
   d.is_usb = (sat || d.bus == BusTypeUsb || d.dev_type.compare(0, 3, "usb") == 0 || d.dev_type.compare(0, 3, "snt") == 0);
 
   d.rotation_rate = (int)jint(j, { "rotation_rate" }, d.is_nvme() ? 0 : -1);
@@ -205,6 +220,8 @@ static void extract(Drive & d)
   else {
     d.interface_str = utf8_to_w(d.protocol);
   }
+  if (d.behind_raid())
+    d.interface_str = L"RAID · " + d.interface_str;
   if (d.is_usb)
     d.interface_str = L"USB (" + utf8_to_w(d.dev_type) + L") · " + d.interface_str;
 
@@ -242,6 +259,10 @@ static void extract(Drive & d)
     d.selftest_long_min  = (int)jint(j, { "ata_smart_data", "self_test", "polling_minutes", "extended" }, -1);
     d.selftest_no_log    = d.selftest_supported && !jget(j, { "ata_smart_self_test_log" });
   }
+
+  // Controllers may drop a drive from the array if it does not answer in time, and VROC does not pass it on
+  if (d.behind_raid())
+    d.selftest_supported = false;
 
   // Running self-test
   d.selftest = SelfTestState();
@@ -389,6 +410,21 @@ static void evaluate(Drive & d)
       add(d, Health::Good, fmt(tr(S_R_ERRLOG), fmt_int(el)));
   }
 
+  // Counterfeit drives: the name is easy to fake, the PCI vendor ID of the controller usually is not
+  if (d.is_nvme()) {
+    std::wstring m = d.model;
+    for (auto & c : m)
+      c = towupper(c);
+    const int64_t vid = jint(j, { "nvme_pci_vendor", "id" }, 0);
+    if (m.find(L"SAMSUNG") != std::wstring::npos && vid > 0 && vid != 0x144D) {
+      wchar_t hex[16];
+      swprintf(hex, 16, L"0x%04X", (unsigned)vid);
+      add(d, Health::Caution, fmt(tr(S_R_FAKE_VENDOR), hex));
+    }
+    else if (m.find(L"SAMSUNG SSD 990 PRO") != std::wstring::npos && !d.firmware.compare(0, 7, L"8888888"))
+      add(d, Health::Caution, fmt(tr(S_R_FAKE_FW), d.firmware));
+  }
+
   // Spare and wear (normalized by smartctl for ATA and NVMe)
   if (d.spare >= 0 && d.spare_threshold > 0 && d.spare < d.spare_threshold)
     add(d, Health::Bad, fmt(tr(S_R_SPARE_LOW), fmt_int(d.spare), fmt_int(d.spare_threshold)));
@@ -398,7 +434,8 @@ static void evaluate(Drive & d)
     add(d, Health::Caution, fmt(tr(S_R_WEAR_HIGH), fmt_int(d.endurance_used)));
 
   // Temperature
-  if (d.temperature > 0 && d.temp_warn > 0 && d.temperature >= d.temp_warn)
+  const bool hot = d.temperature > 0 && d.temp_warn > 0 && d.temperature >= d.temp_warn;
+  if (hot)
     add(d, Health::Caution, fmt(tr(S_R_TEMP_HIGH), fmt_int(d.temperature), fmt_int(d.temp_warn)));
 
   // Last self-test result
@@ -416,6 +453,11 @@ static void evaluate(Drive & d)
     if (!d.selftest.running && (v >> 4) >= 3 && (v >> 4) <= 8)
       add(d, Health::Bad, fmt(tr(S_R_ST_FAILED), utf8_to_w(jstr(*st, { "string" }))));
   }
+
+  int reasons = 0;
+  for (const auto & f : d.findings)
+    reasons += f.level == Health::Caution;
+  d.only_hot = d.health == Health::Caution && reasons == (hot ? 1 : 0) + (only_hot ? 1 : 0);
 
   // Keep the most severe findings first
   std::stable_sort(d.findings.begin(), d.findings.end(), [](const Finding & a, const Finding & b) {
@@ -573,4 +615,80 @@ std::vector<AttrRow> attr_rows(const Drive & d)
     }
   }
   return rows;
+}
+
+// ---------------------------------------------------------------------------
+// Hidden serial numbers
+
+bool g_hide_serials = false;
+static const char HIDDEN[] = "***";
+
+static std::string without_serial(std::string s, const std::string & serial)
+{
+  if (serial.size() >= 4)                       // shorter ones would hit anything
+    for (size_t p = 0; (p = s.find(serial, p)) != std::string::npos; p += sizeof(HIDDEN) - 1)
+      s.replace(p, serial.size(), HIDDEN);
+  return s;
+}
+
+static std::string raw_serial(const Drive & d) { return w_to_utf8(d.serial); }
+
+std::wstring shown_serial(const Drive & d)
+{
+  return g_hide_serials && !d.serial.empty() ? utf8_to_w(HIDDEN) : d.serial;
+}
+
+std::string shown_text(const Drive & d)
+{
+  if (!g_hide_serials)
+    return d.text;
+  // Lines of smartctl with an ID that belongs to this one drive
+  static const char * const keys[] = { "Serial Number:", "Serial number:", "LU WWN Device Id:", "Logical Unit id:",
+                                       "IEEE EUI-64:", "SAS address =" };
+  std::string r;
+  for (size_t p = 0; p < d.text.size(); ) {
+    size_t e = d.text.find('\n', p);
+    e = e == std::string::npos ? d.text.size() : e + 1;
+    std::string line = d.text.substr(p, e - p);
+    p = e;
+    for (const char * k : keys) {
+      size_t a = line.find(k);
+      if (a == std::string::npos)
+        continue;
+      a = line.find_first_not_of(' ', a + strlen(k));
+      size_t b = line.find_last_not_of(" \r\n");
+      if (a != std::string::npos && b != std::string::npos && a <= b)
+        line.replace(a, b - a + 1, HIDDEN);
+      break;
+    }
+    r += line;
+  }
+  return without_serial(r, raw_serial(d));
+}
+
+static void hide_ids(json & j, const std::string & serial)
+{
+  if (j.is_string())
+    j = without_serial(j.get<std::string>(), serial);
+  else if (j.is_array())
+    for (auto & e : j)
+      hide_ids(e, serial);
+  else if (j.is_object()) {
+    for (const char * k : { "wwn", "eui64", "logical_unit_id", "sas_address", "attached_sas_address" })
+      j.erase(k);
+    for (auto it = j.begin(); it != j.end(); ++it) {
+      if (it.key() == "serial_number")
+        it.value() = HIDDEN;
+      else
+        hide_ids(it.value(), serial);
+    }
+  }
+}
+
+json shown_json(const Drive & d)
+{
+  json j = d.j;
+  if (g_hide_serials)
+    hide_ids(j, raw_serial(d));
+  return j;
 }
