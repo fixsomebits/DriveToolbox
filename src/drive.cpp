@@ -267,7 +267,7 @@ static void extract(Drive & d)
   // Running self-test
   d.selftest = SelfTestState();
   const SelfTestSnap snap = selftest_snap(j);
-  if (snap.running)
+  if (snap.running && !d.behind_raid())           // there it could only be aborted, and these drives are only read
     selftest_adopt(d.selftest, snap);
 }
 

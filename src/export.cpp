@@ -54,6 +54,9 @@ static bool write_file(const std::wstring & path, const std::string & data, std:
   return true;
 }
 
+// Not read again by an automatic refresh, but the report has the current time
+static bool old_values(const Drive & d) { return d.asleep && d.read_ok; }
+
 static std::wstring temp_str(const Drive & d)
 {
   return d.temperature > 0 ? fmt_int(d.temperature) + L" °C" : tr(S_NA);
@@ -99,6 +102,8 @@ static std::string html_drive(const Drive & d, int idx)
   // Findings
   s += "<h3>" + h8(tr(S_FINDINGS)) + "</h3><ul class=\"findings\">";
   bool any = false;
+  if (old_values(d))
+    s += "<li class=\"info\">" + h8(tr(S_OLD_VALUES)) + "</li>";
   for (const auto & f : d.findings) {
     s += "<li class=\"" + std::string(health_css(f.level == Health::Good ? Health::Good : f.level)) +
          (f.level == Health::Good ? " info" : "") + "\">" + h8(f.text) + "</li>";
@@ -227,6 +232,8 @@ static std::string text_report(const std::vector<const Drive *> & drives)
   for (const Drive * d : drives) {
     s += "==============================================================================\r\n";
     s += u8(d->model) + "  –  " + u8(d->name_letters()) + "  –  " + d->dev_name + " -d " + d->dev_type + "  –  " + u8(tr(S_FINDINGS)) + ": " + u8(health_text(d->health)) + "\r\n";
+    if (old_values(*d))
+      s += "  - " + u8(tr(S_OLD_VALUES)) + "\r\n";
     for (const auto & f : d->findings)
       s += "  - " + u8(f.text) + "\r\n";
     s += "==============================================================================\r\n";
@@ -261,6 +268,8 @@ static std::string json_report(const std::vector<const Drive *> & drives)
       e["drive_letters"] = u8(d->letters);
     static const char * const hn[] = { "unknown", "good", "caution", "bad" };
     e["health"] = hn[(int)d->health + 1];
+    if (old_values(*d))
+      e["older_values"] = true;                 // in standby, not read again
     e["findings"] = json::array();
     for (const auto & f : d->findings)
       e["findings"].push_back({ { "level", hn[(int)f.level + 1] }, { "text", u8(f.text) } });
@@ -303,7 +312,7 @@ static std::string csv_report(const std::vector<const Drive *> & drives)
   auto num = [](int64_t v) { return v >= 0 ? std::to_wstring(v) : std::wstring(); };
   auto gb = [](int64_t b) { return b >= 0 ? std::to_wstring((b + 500000000) / 1000000000) : std::wstring(); };
   for (const Drive * d : drives) {
-    std::wstring notes;
+    std::wstring notes = old_values(*d) ? tr(S_OLD_VALUES) : L"";
     for (const auto & f : d->findings)
       notes += (notes.empty() ? L"" : L" | ") + f.text;
     std::vector<std::wstring> row = {

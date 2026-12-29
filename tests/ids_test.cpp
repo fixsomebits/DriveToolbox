@@ -64,6 +64,14 @@ int main(int argc, char ** argv)
   check("RAID name", r.name() == L"MegaRAID 1:8");
   check("RAID is not USB", !r.is_usb);
   check("RAID self-test", !r.selftest_supported);
+  // A self-test that somebody else has started: not followed and not aborted behind a RAID controller
+  r.j["ata_smart_data"]["self_test"] = { { "status", { { "value", 0xf6 }, { "remaining_percent", 60 } } } };
+  analyze_drive(r);
+  check("RAID running self-test", !r.selftest.running);
+  r.dev_name = "/dev/sda";
+  r.dev_type = "ata";
+  analyze_drive(r);
+  check("running self-test", r.selftest.running);
 
   printf("%s\n", bad ? "ids_test: FAILED" : "ids_test: all passed");
   return bad ? 1 : 0;

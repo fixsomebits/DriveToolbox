@@ -175,6 +175,8 @@ static int  g_generation = 0;
 static std::wstring g_status;
 static std::wstring g_smartctl;
 static std::wstring g_db_arg;      // "-B drivedb.h " if smartctl would not find the file by itself
+static SRWLOCK g_db_arg_lock = SRWLOCK_INIT;   // threads read it, an update of the drive database may change it
+static HWND g_last_focus;          // control that had the keyboard when the window became inactive
 static std::wstring g_demo_dir;
 static int g_demo_select = 0, g_demo_tab = 0;
 static int g_demo_dpi = 0;         // --demo-dpi: for screenshots that are scaled down afterwards
@@ -426,7 +428,10 @@ static std::wstring dev_args(const Drive & d)
 // All calls of smartctl. The working directory is its own folder
 static bool run_smartctl(const std::wstring & args, std::string & out, unsigned & code)
 {
-  return run_process(g_smartctl, g_db_arg + args, out, code, 120000, g_smartctl.substr(0, g_smartctl.find_last_of(L'\\')));
+  AcquireSRWLockShared(&g_db_arg_lock);
+  const std::wstring db = g_db_arg;
+  ReleaseSRWLockShared(&g_db_arg_lock);
+  return run_process(g_smartctl, db + args, out, code, 120000, g_smartctl.substr(0, g_smartctl.find_last_of(L'\\')));
 }
 
 // smartctl looks for drivedb.h with the ANSI functions of Windows and does not find it in a folder
@@ -440,7 +445,10 @@ static void find_db_arg()
   GetLocaleInfoW(LOCALE_SYSTEM_DEFAULT, LOCALE_IDEFAULTANSICODEPAGE | LOCALE_RETURN_NUMBER, (LPWSTR)&cp, sizeof(cp) / sizeof(WCHAR));
   if (cp && cp != CP_UTF8)
     WideCharToMultiByte(cp, WC_NO_BEST_FIT_CHARS, db.c_str(), -1, nullptr, 0, nullptr, &lost);
-  g_db_arg = lost && GetFileAttributesW(db.c_str()) != INVALID_FILE_ATTRIBUTES ? L"-B drivedb.h " : L"";
+  const wchar_t * arg = lost && GetFileAttributesW(db.c_str()) != INVALID_FILE_ATTRIBUTES ? L"-B drivedb.h " : L"";
+  AcquireSRWLockExclusive(&g_db_arg_lock);
+  g_db_arg = arg;
+  ReleaseSRWLockExclusive(&g_db_arg_lock);
 }
 
 // Number of the disk in Windows for a name of smartctl (/dev/sda, /dev/pd0), -1 if it has none
@@ -638,7 +646,8 @@ static void worker_refresh(HWND hwnd, int gen, const std::set<std::string> & doz
           d.dev_name = jstr(e, { "name" });
           d.dev_type = jstr(e, { "type" });
           d.protocol = jstr(e, { "protocol" });
-          d.id = d.dev_name + " " + d.dev_type;
+          // smartctl calls a SATA drive "sat+megaraid,8", but only "megaraid,8" if it does not answer
+          d.id = d.dev_name + " " + (d.dev_type.compare(0, 13, "sat+megaraid,") ? d.dev_type : d.dev_type.substr(4));
           if (!d.dev_name.empty())
             list.push_back(d);
         }
@@ -646,13 +655,21 @@ static void worker_refresh(HWND hwnd, int gen, const std::set<std::string> & doz
     }
   }
 
+  // Other drives or names than last time: a second name may have become the only one, so all are read
+  static std::set<std::string> last_ids;          // there is only one refresh at a time
+  std::set<std::string> ids;
+  for (const auto & d : list)
+    ids.insert(d.id);
+  const bool same_ids = ids == last_ids;
+  last_ids = std::move(ids);
+
   // Phase 1
   const int n = (int)list.size();
   auto result = new DriveList(n);
   std::atomic<int> done{ 0 };
   post_progress(hwnd, gen, 0, n, 1, L"");
   parallel_for(n, [&](int i) {
-    if (skip.count(list[i].id)) {
+    if (same_ids && skip.count(list[i].id)) {
       post_progress(hwnd, gen, ++done, n, 1, L"");
       return;
     }
@@ -770,6 +787,10 @@ static void start_selftest(int kind) // 0 short, 1 long, 2 abort
   }
   // A copy: while a message box is open, the drives may be read again and the original is gone
   const Drive d = *g_drives[g_sel];
+  if (d.behind_raid()) {
+    MessageBoxW(g_hwnd, tr(S_ST_RAID), APP_NAME_W, MB_ICONINFORMATION);
+    return;
+  }
   if (kind == 2) {
     if (!d.selftest.running) {
       MessageBoxW(g_hwnd, tr(S_ST_NO_RUNNING), APP_NAME_W, MB_ICONINFORMATION);
@@ -778,7 +799,7 @@ static void start_selftest(int kind) // 0 short, 1 long, 2 abort
   }
   else {
     if (!d.selftest_supported) {
-      MessageBoxW(g_hwnd, tr(d.behind_raid() ? S_ST_RAID : S_ST_NOT_SUPPORTED), APP_NAME_W, MB_ICONINFORMATION);
+      MessageBoxW(g_hwnd, tr(S_ST_NOT_SUPPORTED), APP_NAME_W, MB_ICONINFORMATION);
       return;
     }
     int minutes = (kind == 0) ? d.selftest_short_min : d.selftest_long_min;
@@ -1423,15 +1444,28 @@ static std::wstring rating_key(const Drive & d)
   return b;
 }
 
+// Good again only if it is some degrees below the limit
+static bool not_cooled_down(const Drive & d) { return d.temp_warn > 0 && d.temperature > d.temp_warn - 4; }
+
 static void log_rating(const Drive & d)
 {
   // "Unknown" is mostly a drive that did not answer this once
   if (!g_eventlog || !g_demo_dir.empty() || d.rating == Health::Unknown)
     return;
   const std::wstring key = rating_key(d);
-  const DWORD now = (DWORD)d.rating, before = std::min<DWORD>(load_setting_dword(key.c_str(), 0, RATINGS), 2);
-  if (now == before)
+  // The value: rating, and RATING_HOT if the temperature was the only reason. note_rating() knows that only as long as
+  // the program runs, but a scheduled task starts it anew every time
+  const DWORD RATING_HOT = 0x10;
+  const DWORD saved = load_setting_dword(key.c_str(), 0, RATINGS), before = std::min<DWORD>(saved & 0x0f, 2);
+  const DWORD now = (DWORD)d.rating;
+  if (now == (DWORD)Health::Good && (saved & RATING_HOT) && not_cooled_down(d))
     return;
+  const DWORD hot = d.only_hot || (d.rating == Health::Caution && d.health == Health::Good) ? RATING_HOT : 0;
+  if (now == before) {
+    if (saved != (now | hot))
+      save_setting_dword(key.c_str(), now | hot, RATINGS);
+    return;
+  }
   std::wstring t = d.model + L" – " + d.name_letters() + L"\r\n";
   if (!d.serial.empty())
     t += std::wstring(tr(S_SERIAL)) + L": " + shown_serial(d) + L"\r\n";
@@ -1447,7 +1481,7 @@ static void log_rating(const Drive & d)
   const wchar_t * str = t.c_str();
   // Remembered only if it has been written, otherwise the next refresh tries again
   if (ReportEventW(h, type[now], 0, 100 + now, nullptr, 1, 0, &str, nullptr))
-    save_setting_dword(key.c_str(), now, RATINGS);
+    save_setting_dword(key.c_str(), now | hot, RATINGS);
   DeregisterEventSource(h);
 }
 
@@ -1474,9 +1508,7 @@ static bool note_rating(Drive & d)
     return false;
   if (k != known.end() && k->second.serial != d.serial)
     k = known.erase(k), k = known.end();        // another drive with the same name
-  // Good again only if it is some degrees below the limit
-  const bool still_hot = k != known.end() && k->second.only_hot && d.health == Health::Good &&
-                         d.temp_warn > 0 && d.temperature > d.temp_warn - 4;
+  const bool still_hot = k != known.end() && k->second.only_hot && d.health == Health::Good && not_cooled_down(d);
   if (still_hot)
     d.rating = Health::Caution;
   const bool worse = k != known.end() && (int)d.rating > (int)k->second.rating;
@@ -1904,6 +1936,8 @@ static void power_dialog()
     return;
   }
   const Drive & d = *g_drives[g_sel];
+  if (!has_power_settings(d))                    // the selection may have changed while the menu was open
+    return;
   const std::string dev = d.id;
   PowerDlg p = { dev_args(d), d.model + L" – " + d.name_letters(), json::object(), false };
   for (const char * key : { "ata_apm", "ata_aam" })
@@ -2970,6 +3004,8 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         g_twins.clear();
       std::map<std::wstring, bool> serials;     // value: found on the second way (CSMI, NVMe miniport, RAID controller)
       for (auto & d : *list) {
+        if (d)
+          g_twins.erase(d->id);                  // has been read, so this is decided anew below
         auto o = std::find_if(last.begin(), last.end(), [&](const auto & l) {
           return d && l && l->id == d->id && (d->asleep || l->serial == d->serial); });
         if (o != last.end()) {
@@ -3237,8 +3273,21 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
       db_update_done((DbUpdate)wp, *detail);
       return 0;
     }
+    case WM_ACTIVATE:
+      // Windows gives the keyboard to the main window, not to the control that had it
+      if (LOWORD(wp) == WA_INACTIVE) {
+        HWND f = GetFocus();
+        g_last_focus = f && IsChild(hwnd, f) ? f : nullptr;
+      }
+      break;
+    case WM_SETFOCUS: {
+      const bool ok = g_last_focus && IsChild(hwnd, g_last_focus) && IsWindowVisible(g_last_focus) && IsWindowEnabled(g_last_focus);
+      SetFocus(ok ? g_last_focus : g_list);
+      return 0;
+    }
     case WM_CLOSE:
-      save_placement();
+      if (!g_splash)                             // before that the window does not have its saved position yet
+        save_placement();
       DestroyWindow(hwnd);
       return 0;
     case WM_DESTROY:
@@ -3320,6 +3369,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int show)
   HWND hwnd = CreateWindowExW(0, L"DriveToolboxMain", L"FixSomeBits DriveToolbox", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
                               CW_USEDEFAULT, CW_USEDEFAULT, MulDiv(1200, dpi, 96), MulDiv(800, dpi, 96),
                               nullptr, nullptr, inst, nullptr);
+  if (!hwnd)                                     // nobody would ever end the message loop
+    return 1;
   (void)show;
   // The main window stays hidden until the drives have been read (WM_APP_PHASE1);
   // until then the start dialog shows the progress.

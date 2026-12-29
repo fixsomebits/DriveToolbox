@@ -26,7 +26,7 @@ Third-party components:
     smartctl is a separate program that DriveToolbox calls; it is not
     linked into DriveToolbox.exe. Complete source code, including the
     changes, and build script:
-    https://github.com/fixsomebits/DriveToolbox/tree/main/smartctl
+    https://github.com/fixsomebits/DriveToolbox/tree/v1.5.1/smartctl
     The drive database (smartctl\drivedb.h) is part of smartmontools, too.
     The buffer layouts for the drivers of Intel RST, Intel VROC and MegaRAID
     are based on CrystalDiskInfo, Copyright (c) 2008-2023 hiyohiyo,
@@ -37,6 +37,7 @@ Third-party components:
     GCC Runtime Library Exception 3.1, https://gcc.gnu.org
     mingw-w64 runtime with winpthreads: public domain, ZPL 2.1, MIT and
     BSD licenses, https://www.mingw-w64.org
+    (license texts in licenses\mingw-w64.txt)
 
   JSON for Modern C++ 3.11.3
     Copyright (c) 2013-2023 Niels Lohmann
