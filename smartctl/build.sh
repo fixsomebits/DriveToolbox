@@ -9,9 +9,8 @@ W=out/smartctl-build
 rm -rf "$W"
 mkdir -p "$W/src" "$W/obj" out/smartctl
 tar -xzf "$SRC" -C "$W/src" --strip-components=1
-export SMARTMONTOOLS_TEST_BUILD=1      # accept that this is not a clone of the official repository
 cd "$W/obj"
-../src/configure --host=x86_64-w64-mingw32 "CXXFLAGS=-O1 -Wall -Wextra" > configure.log
+../src/configure --host=x86_64-w64-mingw32 "--with-build-info=(DriveToolbox)" "CXXFLAGS=-O1 -Wall -Wextra" > configure.log
 make LDFLAGS=-all-static > make.log 2>&1 || { tail -20 make.log; exit 1; }
 cd ../../..
 x86_64-w64-mingw32-strip -o out/smartctl/smartctl.exe "$W/obj/src/smartctl.exe"
