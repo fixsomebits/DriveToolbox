@@ -39,6 +39,7 @@ using std::max;
 #include <map>
 #include <fstream>
 #include <sstream>
+#include <mutex>
 #include <set>
 
 #include "drive.h"
@@ -516,9 +517,40 @@ static int query_bus(int n)
   return ok && got >= offsetof(STORAGE_DEVICE_DESCRIPTOR, BusType) + sizeof(STORAGE_BUS_TYPE) ? (int)((STORAGE_DEVICE_DESCRIPTOR *)buf)->BusType : -1;
 }
 
-// wake = false: a hard disk in standby is not read, d.asleep is set instead
-static void read_drive_json(Drive & d, bool wake = true)
+static void read_drive_json(Drive & d, bool wake = true);
+
+// A drive that the scan takes for NVMe, asked as SATA. false: it is none, and d is unchanged
+static std::mutex g_sata_mutex;
+static std::set<std::string> g_sata_ids;        // these have answered as SATA before
+static bool read_as_sata(Drive & d, bool wake)
 {
+  Drive sata = d;
+  sata.dev_type = "sat";
+  sata.protocol.clear();
+  read_drive_json(sata, wake);
+  // Some adapters answer for an NVMe drive themselves, but without capacity or S.M.A.R.T.
+  const bool ok = sata.asleep || (sata.read_ok && sata.capacity_bytes && jbool(sata.j, { "smart_support", "available" }));
+  std::lock_guard<std::mutex> g(g_sata_mutex);
+  if (ok) {
+    g_sata_ids.insert(d.id);
+    d = std::move(sata);
+  }
+  else
+    g_sata_ids.erase(d.id);
+  return ok;
+}
+
+// wake = false: a hard disk in standby is not read, d.asleep is set instead
+static void read_drive_json(Drive & d, bool wake)
+{
+  const bool snt = d.dev_type.compare(0, 3, "snt") == 0;
+  if (snt && !wake) {
+    // Automatic refresh: the question for NVMe might wake up a hard disk
+    bool known;
+    { std::lock_guard<std::mutex> g(g_sata_mutex); known = g_sata_ids.count(d.id) > 0; }
+    if (known && read_as_sata(d, wake))
+      return;
+  }
   std::string out;
   unsigned code = 0;
   const unsigned ASLEEP = 255;                  // smartctl itself never ends with all bits set
@@ -536,19 +568,10 @@ static void read_drive_json(Drive & d, bool wake = true)
     }
     ran = run_smartctl(L"-x -j " + dev_args(d), out, code);
   }
-  // Adapters like the Realtek RTL9210B take NVMe and SATA drives, but the drive database only knows them for NVMe
-  if (ran && (code & 0x02) && d.dev_type.compare(0, 3, "snt") == 0 && d.dev_type.find('/') == std::string::npos) {
-    Drive sata = d;
-    sata.dev_type += "/sat";
-    std::string out2;
-    unsigned code2 = 0;
-    if (run_smartctl(L"-x -j " + dev_args(sata), out2, code2) && !(code2 & 0x03)) {
-      out = out2;
-      code = code2;
-      d.dev_type = "sat";
-      d.protocol.clear();               // the scan has guessed NVMe
-    }
-  }
+  // Adapters like the Realtek RTL9210B take NVMe and SATA drives, but the drive database only knows them for NVMe.
+  // NVMe has been asked already (that can take a minute), so it is not asked again with "snt*/sat"
+  if (snt && ran && ((code & 0x02) || out.find("\"model_name\"") == std::string::npos) && read_as_sata(d, wake))
+    return;
   if (ran) {
     try {
       d.j = json::parse(strip_to_json(out));
@@ -1412,7 +1435,7 @@ static void status_found()
   if (g_drives.empty())
     set_status(tr(S_STAT_NONE));
   else {
-    std::wstring s = fmt(tr(S_STAT_FOUND), fmt_int((int64_t)g_drives.size()), g_read_time);
+    std::wstring s = fmt(tr(g_drives.size() == 1 ? S_STAT_FOUND_ONE : S_STAT_FOUND), fmt_int((int64_t)g_drives.size()), g_read_time);
     const auto asleep = std::count_if(g_drives.begin(), g_drives.end(), [](const auto & d) { return d->asleep; });
     if (asleep)
       s += L" – " + fmt(tr(S_STAT_ASLEEP), fmt_int(asleep));

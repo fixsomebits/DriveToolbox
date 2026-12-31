@@ -11,7 +11,7 @@ has everything that belongs to it:
   - NVMe drives behind Intel RST/VMD, including self-tests
   - physical drives behind MegaRAID/PERC controllers (`-d megaraid,N`) and Intel
     VROC (`-d vroc,N`) on Windows, experimental
-  - NVMe Get Features, large logs in pieces and further logs
+  - NVMe Get Features, large logs also from drivers that cannot read them in pieces, further logs
   - erase capabilities of NVMe drives (Format NVM, Sanitize)
 - `build.sh`: builds `out/smartctl/smartctl.exe` with MinGW-w64
 - `drivedb.h`: the drive database for this version, signed by the smartmontools
