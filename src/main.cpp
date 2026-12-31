@@ -536,6 +536,19 @@ static void read_drive_json(Drive & d, bool wake = true)
     }
     ran = run_smartctl(L"-x -j " + dev_args(d), out, code);
   }
+  // Adapters like the Realtek RTL9210B take NVMe and SATA drives, but the drive database only knows them for NVMe
+  if (ran && (code & 0x02) && d.dev_type.compare(0, 3, "snt") == 0 && d.dev_type.find('/') == std::string::npos) {
+    Drive sata = d;
+    sata.dev_type += "/sat";
+    std::string out2;
+    unsigned code2 = 0;
+    if (run_smartctl(L"-x -j " + dev_args(sata), out2, code2) && !(code2 & 0x03)) {
+      out = out2;
+      code = code2;
+      d.dev_type = "sat";
+      d.protocol.clear();               // the scan has guessed NVMe
+    }
+  }
   if (ran) {
     try {
       d.j = json::parse(strip_to_json(out));
